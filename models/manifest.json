@@ -1,0 +1,4 @@
+{
+  "description": "List available Blender .glb filenames (without extension) in this directory. Add a model key here once exported so assetLoader.js loads it via GLTFLoader without 404 console errors for unbuilt models.",
+  "available": []
+}

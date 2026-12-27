@@ -1,0 +1,1352 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { BENCH_CONSTANTS, loadAsset } from './assetLoader.js';
+import { disposeObject3D, wavelengthToRGB } from './utils/opticsMath.js';
+import { createLabGraph } from './components/labGraph.js';
+import { THEORY_GUIDES } from './data/theoryGuides.js';
+import { THEORY_GUIDES_ZH_HANT } from './data/theoryGuidesZhHant.js';
+import { THEORY_GUIDES_ZH_HANS } from './data/theoryGuidesZhHans.js';
+import { CONCEPT_QUIZZES } from './data/conceptQuizzes.js';
+import { getLang, setLang, onLangChange, translateText, translateExpDesc } from './i18n/translations.js';
+
+function getActiveTheoryGuides() {
+  const lang = getLang();
+  if (lang === 'zh-Hant') return THEORY_GUIDES_ZH_HANT;
+  if (lang === 'zh-Hans') return THEORY_GUIDES_ZH_HANS;
+  return THEORY_GUIDES;
+}
+
+import glassBlockExp from './experiments/glassBlock.js';
+import semicircularBlockExp from './experiments/semicircularBlock.js';
+import triangularPrismExp from './experiments/triangularPrism.js';
+import opticalFibreExp from './experiments/opticalFibre.js';
+import periscopeExp from './experiments/periscope.js';
+import angledMirrorsExp from './experiments/angledMirrors.js';
+import thinLensesExp from './experiments/thinLenses.js';
+import multiLensExp from './experiments/multiLens.js';
+import rainbowExp from './experiments/rainbow.js';
+import mirageExp from './experiments/mirage.js';
+import fishWaterExp from './experiments/fishWater.js';
+import eyeDefectsExp from './experiments/eyeDefects.js';
+import polarisersExp from './experiments/polarisers.js';
+import thinFilmExp from './experiments/thinFilm.js';
+import singleSlitExp from './experiments/singleSlit.js';
+import doubleSlitExp from './experiments/doubleSlit.js';
+import multipleSlitsExp from './experiments/multipleSlits.js';
+import diffractionGratingExp from './experiments/diffractionGrating.js';
+
+const EXPERIMENT_GROUPS = [
+  {
+    label: 'Geometric Optics',
+    items: [
+      glassBlockExp,
+      semicircularBlockExp,
+      triangularPrismExp,
+      opticalFibreExp,
+      periscopeExp,
+      angledMirrorsExp,
+      thinLensesExp,
+      multiLensExp,
+    ],
+  },
+  {
+    label: 'Atmospheric & Everyday Optics',
+    items: [
+      rainbowExp,
+      mirageExp,
+      fishWaterExp,
+      eyeDefectsExp,
+    ],
+  },
+  {
+    label: 'Wave & Physical Optics',
+    items: [
+      polarisersExp,
+      thinFilmExp,
+      singleSlitExp,
+      doubleSlitExp,
+      multipleSlitsExp,
+      diffractionGratingExp,
+    ],
+  },
+];
+
+const EXPERIMENTS = EXPERIMENT_GROUPS.flatMap((g) => g.items);
+
+// ─── DOM References ──────────────────────────────────────────────────
+const container = document.getElementById('canvas-container');
+const tabsEl = document.getElementById('experiment-tabs');
+const controlsEl = document.getElementById('controls-container');
+const panelTitleEl = document.getElementById('panel-exp-title');
+const panelDescEl = document.getElementById('panel-exp-desc');
+const topbarNameEl = document.getElementById('topbar-exp-name');
+const resetBtn = document.getElementById('reset-btn');
+const hudFormulaEl = document.getElementById('hud-formula');
+const hudMetricsEl = document.getElementById('hud-metrics');
+const hudBadgeEl = document.getElementById('hud-badge');
+const hudNoteEl = document.getElementById('hud-note');
+const cam3dBtn = document.getElementById('cam-3d-btn');
+const cam2dBtn = document.getElementById('cam-2d-btn');
+const cam2dLabel = document.getElementById('cam-2d-label');
+const quick3dBtn = document.getElementById('quick-3d-btn');
+const quick2dBtn = document.getElementById('quick-2d-btn');
+const quickRecenterBtn = document.getElementById('quick-recenter-btn');
+const viewBadgeText = document.getElementById('view-badge-text');
+const loadingEl = document.getElementById('viewport-loading');
+const errorBannerEl = document.getElementById('error-banner');
+const leftSidebar = document.getElementById('left-sidebar');
+const rightSidebar = document.getElementById('right-sidebar');
+const toggleLeftBtn = document.getElementById('toggle-left-btn');
+const toggleRightBtn = document.getElementById('toggle-right-btn');
+const expCountBadge = document.getElementById('exp-count-badge');
+
+const previewCardEl = document.getElementById('image-preview-card');
+const previewTitleEl = document.getElementById('preview-title');
+const previewBadgeEl = document.getElementById('preview-badge');
+const previewCanvasEl = document.getElementById('preview-canvas');
+const previewCaptionEl = document.getElementById('preview-caption');
+
+const graphToggleBtn = document.getElementById('graph-toggle-btn');
+const graphCloseBtn = document.getElementById('graph-close-btn');
+
+const theoryToggleBtn = document.getElementById('theory-toggle-btn');
+const quizToggleBtn = document.getElementById('quiz-toggle-btn');
+const subtabTheoryBtn = document.getElementById('subtab-theory');
+const subtabQuizBtn = document.getElementById('subtab-quiz');
+const theoryModalEl = document.getElementById('theory-modal');
+const theoryBackdropEl = document.getElementById('theory-backdrop');
+const theoryCloseBtn = document.getElementById('theory-close-btn');
+const theoryTitleEl = document.getElementById('theory-title');
+const theoryCategoryEl = document.getElementById('theory-category');
+const theoryBodyEl = document.getElementById('theory-body');
+const theoryExpSelectEl = document.getElementById('theory-exp-select');
+
+let activeModalTab = 'theory'; // 'theory' | 'quiz'
+const quizAnswers = new Map(); // `${expId}:${idx}` -> boolean
+
+function renderConceptQuiz(expId) {
+  const questions = CONCEPT_QUIZZES[expId];
+  const guides = getActiveTheoryGuides();
+  const guide = guides[expId] || THEORY_GUIDES[expId];
+  if (!questions || !theoryBodyEl) return;
+
+  const lang = getLang();
+  if (theoryTitleEl) theoryTitleEl.textContent = `${guide?.title || translateText(expId)} — ${translateText('T/F Quiz')}`;
+  if (theoryCategoryEl) theoryCategoryEl.textContent = guide?.category || translateText('Geometric Optics');
+  if (theoryExpSelectEl) theoryExpSelectEl.value = expId;
+
+  theoryBodyEl.innerHTML = '';
+
+  let answered = 0;
+  let correct = 0;
+  questions.forEach((item, idx) => {
+    const key = `${expId}:${idx}`;
+    if (quizAnswers.has(key)) {
+      answered += 1;
+      if (quizAnswers.get(key) === item.answer) correct += 1;
+    }
+  });
+
+  const bar = document.createElement('div');
+  bar.className = 'quiz-progress-bar';
+  const tip = document.createElement('span');
+  tip.textContent = translateText('Verify each statement directly in the simulator before checking.');
+  const rightWrap = document.createElement('div');
+  rightWrap.style.display = 'inline-flex';
+  rightWrap.style.alignItems = 'center';
+  rightWrap.style.gap = '10px';
+  const score = document.createElement('span');
+  score.className = 'quiz-score';
+  score.textContent = `${correct} / ${questions.length}`;
+  const rst = document.createElement('button');
+  rst.type = 'button';
+  rst.className = 'quiz-reset-btn';
+  rst.textContent = translateText('Reset Quiz');
+  rst.hidden = answered === 0;
+  rst.addEventListener('click', () => {
+    questions.forEach((_, idx) => quizAnswers.delete(`${expId}:${idx}`));
+    renderConceptQuiz(expId);
+  });
+  rightWrap.append(score, rst);
+  bar.append(tip, rightWrap);
+  theoryBodyEl.appendChild(bar);
+
+  const list = document.createElement('div');
+  list.className = 'quiz-list';
+
+  questions.forEach((item, idx) => {
+    const key = `${expId}:${idx}`;
+    const hasChoice = quizAnswers.has(key);
+    const chosen = quizAnswers.get(key);
+    const isCorrect = hasChoice && chosen === item.answer;
+
+    const card = document.createElement('div');
+    card.className = `quiz-card${hasChoice ? (isCorrect ? ' correct' : ' wrong') : ''}`;
+
+    const qRow = document.createElement('div');
+    qRow.className = 'quiz-q-row';
+    const num = document.createElement('span');
+    num.className = 'quiz-q-num';
+    num.textContent = `Q${idx + 1}`;
+    const qText = document.createElement('div');
+    qText.className = 'quiz-q-text';
+    qText.textContent = item.q[lang] || item.q.en;
+    qRow.append(num, qText);
+
+    const verify = document.createElement('div');
+    verify.className = 'quiz-verify-hint';
+    verify.textContent = item.verify[lang] || item.verify.en;
+
+    const btnRow = document.createElement('div');
+    btnRow.className = 'quiz-btn-row';
+    for (const val of [true, false]) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'quiz-tf-btn';
+      btn.textContent = translateText(val ? 'True' : 'False');
+      if (hasChoice && chosen === val) {
+        btn.classList.add(val === item.answer ? 'selected-correct' : 'selected-wrong');
+      }
+      btn.addEventListener('click', () => {
+        quizAnswers.set(key, val);
+        renderConceptQuiz(expId);
+      });
+      btnRow.appendChild(btn);
+    }
+
+    card.append(qRow, verify, btnRow);
+
+    if (hasChoice) {
+      const fb = document.createElement('div');
+      fb.className = 'quiz-feedback';
+      const tag = document.createElement('span');
+      tag.className = `quiz-feedback-tag ${isCorrect ? 'ok' : 'no'}`;
+      tag.textContent = translateText(isCorrect ? 'Correct!' : 'Not quite.');
+      fb.append(tag, document.createTextNode(item.explain[lang] || item.explain.en));
+      card.appendChild(fb);
+    }
+
+    list.appendChild(card);
+  });
+
+  theoryBodyEl.appendChild(list);
+}
+
+function renderActiveModalTab(expId) {
+  if (subtabTheoryBtn) subtabTheoryBtn.classList.toggle('active', activeModalTab === 'theory');
+  if (subtabQuizBtn) subtabQuizBtn.classList.toggle('active', activeModalTab === 'quiz');
+  if (activeModalTab === 'quiz') {
+    renderConceptQuiz(expId);
+  } else {
+    renderTheoryGuide(expId);
+  }
+}
+
+function populateTheorySelect() {
+  if (!theoryExpSelectEl) return;
+  const prev = theoryExpSelectEl.value;
+  theoryExpSelectEl.innerHTML = '';
+  for (const exp of EXPERIMENTS) {
+    const opt = document.createElement('option');
+    opt.value = exp.id;
+    opt.textContent = translateText(exp.title);
+    theoryExpSelectEl.appendChild(opt);
+  }
+  if (prev) theoryExpSelectEl.value = prev;
+}
+
+function renderTheoryGuide(expId) {
+  const guides = getActiveTheoryGuides();
+  const guide = guides[expId] || THEORY_GUIDES[expId];
+  if (!guide || !theoryBodyEl) return;
+  if (theoryTitleEl) theoryTitleEl.textContent = guide.title;
+  if (theoryCategoryEl) theoryCategoryEl.textContent = guide.category || translateText('Geometric Optics');
+  if (theoryExpSelectEl) theoryExpSelectEl.value = expId;
+
+  theoryBodyEl.innerHTML = '';
+
+  const summary = document.createElement('p');
+  summary.className = 'theory-summary';
+  summary.textContent = guide.summary;
+  theoryBodyEl.appendChild(summary);
+
+  if (Array.isArray(guide.equations) && guide.equations.length > 0) {
+    const sec = document.createElement('section');
+    sec.className = 'theory-section';
+    const h = document.createElement('h3');
+    h.className = 'theory-section-title';
+    h.textContent = translateText('Key Equations');
+    const grid = document.createElement('div');
+    grid.className = 'theory-eq-grid';
+    for (const eq of guide.equations) {
+      const card = document.createElement('div');
+      card.className = 'theory-eq-card';
+      const lbl = document.createElement('div');
+      lbl.className = 'theory-eq-label';
+      lbl.textContent = eq.label;
+      const math = document.createElement('div');
+      math.className = 'theory-eq-math';
+      if (window.katex && typeof window.katex.render === 'function') {
+        try {
+          window.katex.render(eq.latex, math, { displayMode: false, throwOnError: false, strict: 'ignore' });
+        } catch {
+          math.textContent = eq.latex;
+        }
+      } else {
+        math.textContent = eq.latex;
+      }
+      card.append(lbl, math);
+      if (eq.note) {
+        const note = document.createElement('div');
+        note.className = 'theory-eq-note';
+        note.textContent = eq.note;
+        card.appendChild(note);
+      }
+      grid.appendChild(card);
+    }
+    sec.append(h, grid);
+    theoryBodyEl.appendChild(sec);
+  }
+
+  if (Array.isArray(guide.concepts) && guide.concepts.length > 0) {
+    const sec = document.createElement('section');
+    sec.className = 'theory-section';
+    const h = document.createElement('h3');
+    h.className = 'theory-section-title';
+    h.textContent = translateText('Theory & Physical Intuition');
+    const ul = document.createElement('ul');
+    ul.className = 'theory-list';
+    for (const c of guide.concepts) {
+      const li = document.createElement('li');
+      li.textContent = c;
+      ul.appendChild(li);
+    }
+    sec.append(h, ul);
+    theoryBodyEl.appendChild(sec);
+  }
+
+  if (Array.isArray(guide.walkthrough) && guide.walkthrough.length > 0) {
+    const sec = document.createElement('section');
+    sec.className = 'theory-section';
+    const h = document.createElement('h3');
+    h.className = 'theory-section-title';
+    h.textContent = translateText('Interactive Walkthrough');
+    const wrap = document.createElement('div');
+    wrap.className = 'theory-walkthrough';
+    guide.walkthrough.forEach((w, idx) => {
+      const row = document.createElement('div');
+      row.className = 'theory-step';
+      const num = document.createElement('span');
+      num.className = 'theory-step-num';
+      num.textContent = String(idx + 1);
+      const body = document.createElement('div');
+      body.className = 'theory-step-content';
+      const strong = document.createElement('strong');
+      strong.textContent = `${w.step}: `;
+      body.append(strong, document.createTextNode(w.instruction));
+      row.append(num, body);
+      wrap.appendChild(row);
+    });
+    sec.append(h, wrap);
+    theoryBodyEl.appendChild(sec);
+  }
+
+  if (Array.isArray(guide.examTips) && guide.examTips.length > 0) {
+    const sec = document.createElement('section');
+    sec.className = 'theory-section';
+    const h = document.createElement('h3');
+    h.className = 'theory-section-title';
+    h.textContent = translateText('Exam Tips & Common Pitfalls');
+    const wrap = document.createElement('div');
+    wrap.className = 'theory-tips';
+    for (const tip of guide.examTips) {
+      const item = document.createElement('div');
+      item.className = 'theory-tip-item';
+      item.textContent = tip;
+      wrap.appendChild(item);
+    }
+    sec.append(h, wrap);
+    theoryBodyEl.appendChild(sec);
+  }
+}
+
+function setTheoryOpen(open, expId = null, tab = null) {
+  if (!theoryModalEl) return;
+  if (tab) activeModalTab = tab;
+  theoryModalEl.hidden = !open;
+  if (theoryToggleBtn) theoryToggleBtn.classList.toggle('active', open && activeModalTab === 'theory');
+  if (quizToggleBtn) quizToggleBtn.classList.toggle('active', open && activeModalTab === 'quiz');
+  if (open) {
+    renderActiveModalTab(expId || activeExp?.id || EXPERIMENTS[0].id);
+  }
+}
+
+populateTheorySelect();
+const labGraph = createLabGraph({
+  drawer: document.getElementById('lab-graph-drawer'),
+  canvas: document.getElementById('graph-canvas'),
+  titleEl: document.getElementById('graph-title'),
+  subtitleEl: document.getElementById('graph-subtitle'),
+  modeSelectEl: document.getElementById('graph-mode-select'),
+  tableWrapEl: document.getElementById('graph-table-wrap'),
+  recordBtn: document.getElementById('graph-record-btn'),
+  clearBtn: document.getElementById('graph-clear-btn'),
+  toggleBtn: graphToggleBtn,
+});
+
+if (expCountBadge) expCountBadge.textContent = String(EXPERIMENTS.length);
+
+function setImagePreview(spec) {
+  if (!spec || !previewCardEl) {
+    if (previewCardEl) previewCardEl.hidden = true;
+    return;
+  }
+  previewCardEl.hidden = false;
+  if (previewTitleEl) previewTitleEl.textContent = translateText(spec.title || 'Image View');
+  if (previewBadgeEl) {
+    previewBadgeEl.textContent = translateText(spec.badge || '');
+    previewBadgeEl.className = `preview-badge ${spec.badgeTone || ''}`;
+  }
+  if (previewCaptionEl) previewCaptionEl.textContent = translateText(spec.caption || '');
+  if (typeof spec.draw === 'function' && previewCanvasEl) {
+    spec.draw(previewCanvasEl.getContext('2d'), previewCanvasEl.width, previewCanvasEl.height);
+  }
+}
+
+// ─── Three.js Core Setup ─────────────────────────────────────────────
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(container.clientWidth || 800, container.clientHeight || 600);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x060a13);
+scene.fog = new THREE.Fog(0x060a13, 38, 92);
+
+// Procedural PBR studio environment (zero external HDR files needed)
+const pmremGenerator = new THREE.PMREMGenerator(renderer);
+const envRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+scene.environment = envRT.texture;
+scene.environmentIntensity = 0.65;
+
+// Cameras
+const aspect = (container.clientWidth || 800) / Math.max(1, container.clientHeight || 600);
+const perspCamera = new THREE.PerspectiveCamera(40, aspect, 0.1, 200);
+perspCamera.position.set(2.5, 9.5, 19.5);
+
+let orthoFrustumHeight = 12;
+const orthoCamera = new THREE.OrthographicCamera(
+  (-orthoFrustumHeight * aspect) / 2,
+  (orthoFrustumHeight * aspect) / 2,
+  orthoFrustumHeight / 2,
+  -orthoFrustumHeight / 2,
+  0.1,
+  120
+);
+
+let activeCamera = perspCamera;
+let cameraMode = '3d'; // '3d' | '2d'
+
+const controls = new OrbitControls(perspCamera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.maxDistance = 48;
+controls.minDistance = 4;
+controls.target.set(0, BENCH_CONSTANTS.OPTICAL_AXIS_Y, 0);
+
+// Smooth camera transition state
+const camTransition = {
+  active: false,
+  startTime: 0,
+  duration: 550,
+  startPos: new THREE.Vector3(),
+  endPos: new THREE.Vector3(),
+  startTarget: new THREE.Vector3(),
+  endTarget: new THREE.Vector3(),
+  startUp: new THREE.Vector3(0, 1, 0),
+  endUp: new THREE.Vector3(0, 1, 0),
+  startZoom: 1,
+  endZoom: 1,
+  targetMode: '3d',
+};
+
+// Lighting
+const hemiLight = new THREE.HemisphereLight(0xcbe8ff, 0x162032, 0.72);
+scene.add(hemiLight);
+
+const keyLight = new THREE.DirectionalLight(0xfff4e6, 1.8);
+keyLight.position.set(10, 18, 12);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(2048, 2048);
+keyLight.shadow.camera.near = 2;
+keyLight.shadow.camera.far = 55;
+keyLight.shadow.camera.left = -15;
+keyLight.shadow.camera.right = 15;
+keyLight.shadow.camera.top = 12;
+keyLight.shadow.camera.bottom = -12;
+keyLight.shadow.bias = -0.0005;
+scene.add(keyLight);
+
+const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.9);
+rimLight.position.set(-14, 10, -10);
+scene.add(rimLight);
+
+// Subtle laboratory floor grid below bench
+const floorY = -BENCH_CONSTANTS.RAIL_HEIGHT - 0.58;
+const floorPlane = new THREE.Mesh(
+  new THREE.PlaneGeometry(120, 120),
+  new THREE.MeshStandardMaterial({ color: 0x050911, roughness: 0.9, metalness: 0.15 })
+);
+floorPlane.rotation.x = -Math.PI / 2;
+floorPlane.position.y = floorY;
+floorPlane.receiveShadow = true;
+scene.add(floorPlane);
+
+const gridHelper = new THREE.GridHelper(60, 60, 0x1e3a5f, 0x0f1b2e);
+gridHelper.position.y = floorY + 0.01;
+gridHelper.material.transparent = true;
+gridHelper.material.opacity = 0.55;
+scene.add(gridHelper);
+
+// Shared optical bench rail group
+const benchGroup = new THREE.Group();
+scene.add(benchGroup);
+
+// Isolated experiment container for guaranteed leak-free cleanup
+const experimentGroup = new THREE.Group();
+experimentGroup.name = 'activeExperimentGroup';
+scene.add(experimentGroup);
+
+// Subtle axis indicator along the beam centerline
+const axisGuideGeom = new THREE.BufferGeometry().setFromPoints([
+  new THREE.Vector3(-10.5, BENCH_CONSTANTS.OPTICAL_AXIS_Y, 0),
+  new THREE.Vector3(10.5, BENCH_CONSTANTS.OPTICAL_AXIS_Y, 0),
+]);
+const axisGuideMat = new THREE.LineDashedMaterial({
+  color: 0x334155,
+  dashSize: 0.35,
+  gapSize: 0.25,
+  transparent: true,
+  opacity: 0.45,
+});
+const axisGuide = new THREE.Line(axisGuideGeom, axisGuideMat);
+axisGuide.computeLineDistances();
+scene.add(axisGuide);
+
+// ─── Runtime State ───────────────────────────────────────────────────
+let activeExp = null;
+let activeParams = {};
+let switchToken = 0;
+
+// ─── HUD Rendering ───────────────────────────────────────────────────
+function setHUD({ formulaLatex = '', formulaText = '', metrics = [], badge = null, note = '' }) {
+  // Render LaTeX via KaTeX when loaded, otherwise fallback to clean plain formula
+  if (formulaLatex && window.katex && typeof window.katex.render === 'function') {
+    try {
+      window.katex.render(formulaLatex, hudFormulaEl, {
+        displayMode: false,
+        throwOnError: false,
+        strict: 'ignore',
+      });
+    } catch {
+      hudFormulaEl.textContent = formulaText || formulaLatex;
+    }
+  } else {
+    hudFormulaEl.textContent = formulaText || formulaLatex;
+  }
+
+  if (badge && badge.text) {
+    hudBadgeEl.hidden = false;
+    hudBadgeEl.textContent = translateText(badge.text);
+    hudBadgeEl.className = `hud-badge ${badge.tone || 'info'}`;
+  } else {
+    hudBadgeEl.hidden = true;
+  }
+
+  hudMetricsEl.innerHTML = '';
+  for (const m of metrics) {
+    const item = document.createElement('div');
+    item.className = 'metric-item';
+    const label = document.createElement('span');
+    label.className = 'metric-label';
+    label.textContent = translateText(m.label);
+    const val = document.createElement('span');
+    val.className = `metric-value ${m.tone || ''}`;
+    val.textContent = translateText(String(m.value));
+    item.append(label, val);
+    hudMetricsEl.appendChild(item);
+  }
+
+  if (note) {
+    hudNoteEl.hidden = false;
+    hudNoteEl.textContent = translateText(note);
+  } else {
+    hudNoteEl.hidden = true;
+  }
+}
+
+// ─── Camera System ───────────────────────────────────────────────────
+function getPreset(exp) {
+  return (
+    exp?.cameraPreset || {
+      pos3D: [2, 9, 19],
+      target3D: [0, BENCH_CONSTANTS.OPTICAL_AXIS_Y, 0],
+      view2D: 'side',
+      orthoHeight: 11,
+      target2D: [0, BENCH_CONSTANTS.OPTICAL_AXIS_Y, 0],
+    }
+  );
+}
+
+function updateOrthoBounds() {
+  const w = container.clientWidth || 800;
+  const h = Math.max(1, container.clientHeight || 600);
+  const a = w / h;
+  orthoCamera.left = (-orthoFrustumHeight * a) / 2;
+  orthoCamera.right = (orthoFrustumHeight * a) / 2;
+  orthoCamera.top = orthoFrustumHeight / 2;
+  orthoCamera.bottom = -orthoFrustumHeight / 2;
+  orthoCamera.updateProjectionMatrix();
+}
+
+function configureControlsForMode(mode) {
+  controls.object = mode === '2d' ? orthoCamera : perspCamera;
+  if (mode === '2d') {
+    controls.enableRotate = false;
+    controls.enablePan = true;
+    controls.enableZoom = true;
+    controls.minZoom = 0.5;
+    controls.maxZoom = 4.0;
+    controls.screenSpacePanning = true;
+  } else {
+    controls.enableRotate = true;
+    controls.enablePan = true;
+    controls.enableZoom = true;
+    controls.minDistance = 4;
+    controls.maxDistance = 48;
+  }
+  controls.update();
+}
+
+function updateCameraUI(mode, preset) {
+  const is2D = mode === '2d';
+  cam3dBtn.classList.toggle('active', !is2D);
+  cam2dBtn.classList.toggle('active', is2D);
+  quick3dBtn.classList.toggle('active', !is2D);
+  quick2dBtn.classList.toggle('active', is2D);
+
+  const viewPlaneEn = preset.view2D === 'top' ? 'Top-Down' : 'Side View';
+  cam2dLabel.textContent = translateText(`2D Schematic (${viewPlaneEn})`);
+  viewBadgeText.textContent = is2D
+    ? translateText(`2D Orthographic · ${viewPlaneEn} Ray Diagram`)
+    : translateText('3D Lab Perspective · Orbit Active');
+}
+
+function transitionCamera(mode, instant = false) {
+  const preset = getPreset(activeExp);
+  const targetMode = mode === '2d' ? '2d' : '3d';
+  const prevMode = cameraMode;
+  cameraMode = targetMode;
+  updateCameraUI(targetMode, preset);
+
+  const vw = container.clientWidth || 800;
+  const vh = Math.max(1, container.clientHeight || 600);
+  const viewAspect = vw / vh;
+  // Widen ortho/perspective distance gracefully when center viewport is narrower than 16:10
+  const narrowScale = viewAspect < 1.35 ? Math.min(1.65, 1.35 / Math.max(0.72, viewAspect)) : 1.0;
+
+  orthoFrustumHeight = (preset.orthoHeight ?? 11.5) * narrowScale;
+  updateOrthoBounds();
+
+  const endTarget = new THREE.Vector3(
+    ...(targetMode === '2d' ? preset.target2D ?? preset.target3D : preset.target3D)
+  );
+  let endPos;
+  let endUp = new THREE.Vector3(0, 1, 0);
+
+  if (targetMode === '2d') {
+    if (preset.view2D === 'top') {
+      endPos = new THREE.Vector3(endTarget.x, endTarget.y + 24, endTarget.z + 0.001);
+      endUp.set(0, 0, -1); // +X right, -Z up on screen
+    } else {
+      endPos = new THREE.Vector3(endTarget.x, endTarget.y, endTarget.z + 24);
+      endUp.set(0, 1, 0);
+    }
+  } else {
+    const baseOffset = new THREE.Vector3(...preset.pos3D).sub(endTarget);
+    endPos = endTarget.clone().addScaledVector(baseOffset, narrowScale);
+    endUp.set(0, 1, 0);
+  }
+
+  if (instant) {
+    camTransition.active = false;
+    activeCamera = targetMode === '2d' ? orthoCamera : perspCamera;
+    activeCamera.position.copy(endPos);
+    activeCamera.up.copy(endUp);
+    if (targetMode === '2d') {
+      orthoCamera.zoom = 1;
+      orthoCamera.updateProjectionMatrix();
+    }
+    controls.target.copy(endTarget);
+    configureControlsForMode(targetMode);
+    activeCamera.lookAt(endTarget);
+    return;
+  }
+
+  // Always animate smoothly on the camera being transitioned into or currently active
+  const sourcePos = activeCamera.position.clone();
+  const sourceTarget = controls.target.clone();
+  const sourceUp = activeCamera.up.clone();
+
+  camTransition.active = true;
+  camTransition.startTime = performance.now();
+  camTransition.duration = prevMode === targetMode ? 480 : 560;
+  camTransition.startPos.copy(sourcePos);
+  camTransition.endPos.copy(endPos);
+  camTransition.startTarget.copy(sourceTarget);
+  camTransition.endTarget.copy(endTarget);
+  camTransition.startUp.copy(sourceUp);
+  camTransition.endUp.copy(endUp);
+  camTransition.startZoom = orthoCamera.zoom;
+  camTransition.endZoom = 1;
+  camTransition.targetMode = targetMode;
+
+  // Keep perspective visible during the sweep from 3D->2D, switch at end for true ortho projection
+  if (targetMode === '3d') {
+    activeCamera = perspCamera;
+    perspCamera.position.copy(sourcePos);
+    perspCamera.up.copy(sourceUp);
+    configureControlsForMode('3d');
+  } else {
+    orthoCamera.zoom = 1;
+    orthoCamera.updateProjectionMatrix();
+  }
+}
+
+function stepCameraTransition(now) {
+  if (!camTransition.active) return;
+  const elapsed = now - camTransition.startTime;
+  const tRaw = Math.min(1, elapsed / camTransition.duration);
+  // Cubic ease-in-out
+  const t = tRaw < 0.5 ? 4 * tRaw * tRaw * tRaw : 1 - Math.pow(-2 * tRaw + 2, 3) / 2;
+
+  activeCamera.position.lerpVectors(camTransition.startPos, camTransition.endPos, t);
+  controls.target.lerpVectors(camTransition.startTarget, camTransition.endTarget, t);
+  activeCamera.up.lerpVectors(camTransition.startUp, camTransition.endUp, t).normalize();
+  activeCamera.lookAt(controls.target);
+
+  if (activeCamera === orthoCamera) {
+    orthoCamera.zoom = THREE.MathUtils.lerp(camTransition.startZoom, camTransition.endZoom, t);
+    orthoCamera.updateProjectionMatrix();
+  }
+
+  if (tRaw >= 1) {
+    camTransition.active = false;
+    activeCamera = camTransition.targetMode === '2d' ? orthoCamera : perspCamera;
+    activeCamera.position.copy(camTransition.endPos);
+    activeCamera.up.copy(camTransition.endUp);
+    if (activeCamera === orthoCamera) {
+      orthoCamera.zoom = 1;
+      orthoCamera.updateProjectionMatrix();
+    }
+    controls.target.copy(camTransition.endTarget);
+    configureControlsForMode(camTransition.targetMode);
+    activeCamera.lookAt(controls.target);
+  }
+}
+
+// Cancel automated lerp if user manually grabs orbit
+renderer.domElement.addEventListener('pointerdown', () => {
+  if (camTransition.active) {
+    camTransition.active = false;
+    configureControlsForMode(cameraMode);
+  }
+});
+
+// ─── Declarative Right Sidebar Control Builder ───────────────────────
+const controlRefs = new Map();
+
+function formatValue(val, ctrl) {
+  const decimals = ctrl.decimals ?? (ctrl.step < 0.1 ? 2 : ctrl.step < 1 ? 1 : 0);
+  const num = Number(val).toFixed(decimals);
+  return ctrl.unit ? `${num} ${ctrl.unit}` : num;
+}
+
+function syncControlsVisibility() {
+  for (const [key, ref] of controlRefs.entries()) {
+    if (typeof ref.ctrl.enabledWhen === 'function') {
+      const enabled = Boolean(ref.ctrl.enabledWhen(activeParams));
+      ref.wrapper.classList.toggle('disabled', !enabled);
+    }
+    if (ref.ctrl.type === 'range' && ref.numInput) {
+      const decimals = ref.ctrl.decimals ?? (ref.ctrl.step < 0.01 ? 3 : ref.ctrl.step < 0.1 ? 2 : ref.ctrl.step < 1 ? 1 : 0);
+      if (document.activeElement !== ref.numInput) {
+        ref.numInput.value = Number(activeParams[key]).toFixed(decimals);
+      }
+      ref.input.value = activeParams[key];
+      if (ref.swatchEl) {
+        const rgb = wavelengthToRGB(activeParams[key]);
+        ref.swatchEl.style.background = rgb.css;
+        ref.swatchEl.style.color = rgb.css;
+        ref.input.style.setProperty('--slider-accent', rgb.css);
+      }
+    } else if (ref.ctrl.type === 'toggle' && ref.input) {
+      ref.input.checked = Boolean(activeParams[key]);
+    } else if (ref.ctrl.type === 'segmented' && ref.buttons) {
+      for (const b of ref.buttons) {
+        b.classList.toggle('active', String(b.dataset.value) === String(activeParams[key]));
+      }
+    }
+  }
+}
+
+function buildControls(exp) {
+  controlsEl.innerHTML = '';
+  controlRefs.clear();
+  panelTitleEl.textContent = translateText(exp.title);
+  panelDescEl.textContent = translateExpDesc(exp.id, exp.description || '');
+  topbarNameEl.textContent = translateText(exp.title);
+
+  for (const ctrl of exp.controls || []) {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'control-group';
+
+    if (ctrl.type === 'range') {
+      const top = document.createElement('div');
+      top.className = 'control-top';
+
+      const label = document.createElement('label');
+      label.className = 'control-label';
+      label.htmlFor = `ctrl-${ctrl.key}`;
+
+      let swatchEl = null;
+      if (ctrl.isWavelength) {
+        swatchEl = document.createElement('span');
+        swatchEl.className = 'wavelength-swatch';
+        label.appendChild(swatchEl);
+      }
+      label.appendChild(document.createTextNode(translateText(ctrl.label)));
+
+      const inputWrap = document.createElement('div');
+      inputWrap.className = 'control-input-wrap';
+
+      const numInput = document.createElement('input');
+      numInput.type = 'number';
+      numInput.className = 'control-num-input';
+      numInput.min = ctrl.min;
+      numInput.max = ctrl.max;
+      numInput.step = ctrl.step;
+      numInput.setAttribute('aria-label', `${ctrl.label} value`);
+
+      const decimals = ctrl.decimals ?? (ctrl.step < 0.01 ? 3 : ctrl.step < 0.1 ? 2 : ctrl.step < 1 ? 1 : 0);
+      numInput.value = Number(activeParams[ctrl.key]).toFixed(decimals);
+      inputWrap.appendChild(numInput);
+
+      if (ctrl.unit) {
+        const unitSpan = document.createElement('span');
+        unitSpan.className = 'control-unit';
+        unitSpan.textContent = ctrl.unit;
+        inputWrap.appendChild(unitSpan);
+      }
+
+      top.append(label, inputWrap);
+
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.id = `ctrl-${ctrl.key}`;
+      input.className = `lab-slider${ctrl.isWavelength ? ' spectrum-slider' : ''}`;
+      input.min = ctrl.min;
+      input.max = ctrl.max;
+      input.step = ctrl.step;
+      input.value = activeParams[ctrl.key];
+
+      const bounds = document.createElement('div');
+      bounds.className = 'slider-bounds';
+      bounds.innerHTML = `<span>${ctrl.min}${ctrl.unit ? ' ' + ctrl.unit : ''}</span><span>${ctrl.max}${ctrl.unit ? ' ' + ctrl.unit : ''}</span>`;
+
+      const applyNumericValue = (raw, clamp = false) => {
+        const parsed = parseFloat(raw);
+        if (!Number.isFinite(parsed)) return;
+        const val = clamp ? Math.max(ctrl.min, Math.min(ctrl.max, parsed)) : parsed;
+        if (val < ctrl.min || val > ctrl.max) return;
+        activeParams[ctrl.key] = val;
+        syncControlsVisibility();
+        if (activeExp) activeExp.update({ ...activeParams });
+      };
+
+      input.addEventListener('input', () => {
+        activeParams[ctrl.key] = Number(input.value);
+        numInput.value = Number(input.value).toFixed(decimals);
+        syncControlsVisibility();
+        if (activeExp) activeExp.update({ ...activeParams });
+      });
+
+      numInput.addEventListener('input', () => applyNumericValue(numInput.value, false));
+      numInput.addEventListener('change', () => {
+        applyNumericValue(numInput.value, true);
+        numInput.value = Number(activeParams[ctrl.key]).toFixed(decimals);
+      });
+      numInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          applyNumericValue(numInput.value, true);
+          numInput.value = Number(activeParams[ctrl.key]).toFixed(decimals);
+          numInput.blur();
+        }
+      });
+
+      wrapper.append(top, input, bounds);
+      if (ctrl.hint) {
+        const hint = document.createElement('span');
+        hint.className = 'control-hint';
+        hint.textContent = translateText(ctrl.hint);
+        wrapper.appendChild(hint);
+      }
+      controlRefs.set(ctrl.key, { ctrl, wrapper, input, numInput, swatchEl });
+    } else if (ctrl.type === 'segmented') {
+      const label = document.createElement('span');
+      label.className = 'control-label';
+      label.textContent = translateText(ctrl.label);
+
+      const seg = document.createElement('div');
+      seg.className = 'segmented';
+      const buttons = [];
+      for (const opt of ctrl.options) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'seg-btn';
+        btn.dataset.value = opt.value;
+        btn.textContent = translateText(opt.label);
+        btn.addEventListener('click', () => {
+          activeParams[ctrl.key] = opt.value;
+          syncControlsVisibility();
+          if (activeExp) activeExp.update({ ...activeParams });
+        });
+        seg.appendChild(btn);
+        buttons.push(btn);
+      }
+
+      wrapper.append(label, seg);
+      if (ctrl.hint) {
+        const hint = document.createElement('span');
+        hint.className = 'control-hint';
+        hint.textContent = translateText(ctrl.hint);
+        wrapper.appendChild(hint);
+      }
+      controlRefs.set(ctrl.key, { ctrl, wrapper, buttons });
+    } else if (ctrl.type === 'toggle') {
+      const row = document.createElement('label');
+      row.className = 'toggle-row';
+
+      const textWrap = document.createElement('div');
+      textWrap.style.display = 'flex';
+      textWrap.style.flexDirection = 'column';
+      textWrap.style.gap = '2px';
+
+      const label = document.createElement('span');
+      label.className = 'control-label';
+      label.textContent = translateText(ctrl.label);
+      textWrap.appendChild(label);
+
+      if (ctrl.hint) {
+        const hint = document.createElement('span');
+        hint.className = 'control-hint';
+        hint.textContent = translateText(ctrl.hint);
+        textWrap.appendChild(hint);
+      }
+
+      const sw = document.createElement('span');
+      sw.className = 'switch';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = Boolean(activeParams[ctrl.key]);
+      const track = document.createElement('span');
+      track.className = 'switch-track';
+      sw.append(input, track);
+
+      input.addEventListener('change', () => {
+        activeParams[ctrl.key] = input.checked;
+        syncControlsVisibility();
+        if (activeExp) activeExp.update({ ...activeParams });
+      });
+
+      row.append(textWrap, sw);
+      wrapper.appendChild(row);
+      controlRefs.set(ctrl.key, { ctrl, wrapper, input });
+    }
+
+    controlsEl.appendChild(wrapper);
+  }
+
+  syncControlsVisibility();
+}
+
+// ─── Left Sidebar Experiment Switcher ────────────────────────────────
+function buildTabs() {
+  tabsEl.innerHTML = '';
+  for (const group of EXPERIMENT_GROUPS) {
+    const header = document.createElement('div');
+    header.className = 'exp-group-label';
+    header.textContent = translateText(group.label);
+    tabsEl.appendChild(header);
+
+    for (const exp of group.items) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'exp-tab';
+      btn.dataset.id = exp.id;
+      btn.setAttribute('role', 'tab');
+
+      const icon = document.createElement('span');
+      icon.className = 'exp-tab-icon';
+      icon.innerHTML = exp.iconSvg || '';
+
+      const meta = document.createElement('span');
+      meta.className = 'exp-tab-meta';
+      const title = document.createElement('span');
+      title.className = 'exp-tab-title';
+      title.textContent = translateText(exp.shortTitle || exp.title);
+      const sub = document.createElement('span');
+      sub.className = 'exp-tab-sub';
+      sub.textContent = exp.formulaPreview || '';
+      meta.append(title, sub);
+
+      btn.append(icon, meta);
+      btn.addEventListener('click', () => {
+        switchExperiment(exp.id);
+        leftSidebar.classList.remove('open');
+      });
+      tabsEl.appendChild(btn);
+    }
+  }
+}
+
+function highlightActiveTab(id) {
+  for (const btn of tabsEl.querySelectorAll('.exp-tab')) {
+    const isAct = btn.dataset.id === id;
+    btn.classList.toggle('active', isAct);
+    btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+  }
+}
+
+// ─── Experiment Switching & Leak-Free Disposal ───────────────────────
+async function switchExperiment(id, instantCamera = false, options = {}) {
+  const next = EXPERIMENTS.find((e) => e.id === id);
+  if (!next) return;
+  if (activeExp && activeExp.id === next.id && !instantCamera && !options.forceReload) return;
+
+  const preservedParams = options.preserveParams ? { ...activeParams } : null;
+  const keepCamera = Boolean(options.keepCamera);
+  const token = ++switchToken;
+  loadingEl.hidden = false;
+
+  // Dispose previous experiment cleanly
+  if (activeExp) {
+    try {
+      activeExp.dispose(experimentGroup);
+    } catch (err) {
+      console.warn('Dispose warning:', err);
+    }
+    // Safety sweep guarantees zero orphaned objects or leaked GPU memory
+    while (experimentGroup.children.length > 0) {
+      const child = experimentGroup.children[0];
+      experimentGroup.remove(child);
+      disposeObject3D(child);
+    }
+  }
+
+  activeExp = next;
+  activeParams = preservedParams || { ...next.defaultParams };
+  // Allow outdoor/atmospheric scenes (like Rainbow) to hide the optical bench rail & lab floor
+  const hideBench = Boolean(next.hideOpticalBench);
+  benchGroup.visible = !hideBench;
+  axisGuide.visible = !hideBench;
+  floorPlane.visible = !hideBench;
+  gridHelper.visible = !hideBench;
+  scene.background = new THREE.Color(hideBench ? 0x0d1b36 : 0x060a13);
+  scene.fog.color.set(hideBench ? 0x0d1b36 : 0x060a13);
+
+  highlightActiveTab(next.id);
+  buildControls(next);
+  labGraph.setExperiment(next.id);
+  if (!options.preserveParams) labGraph.update(null);
+  if (!options.preserveParams) setImagePreview(null);
+
+  const uiBridge = {
+    setHUD,
+    setGraph: (spec) => labGraph.update(spec),
+    setImagePreview,
+    getCameraMode: () => cameraMode,
+    setParams: (partial) => {
+      Object.assign(activeParams, partial);
+      syncControlsVisibility();
+      if (activeExp === next) next.update({ ...activeParams });
+    },
+  };
+
+  try {
+    await next.init(experimentGroup, uiBridge);
+    if (token !== switchToken) {
+      // Another tab switch occurred mid-init — discard stale module cleanly
+      try { next.dispose(experimentGroup); } catch {}
+      return;
+    }
+    next.update({ ...activeParams });
+    if (!keepCamera) transitionCamera(cameraMode, instantCamera);
+  } catch (err) {
+    console.error(`Failed to initialize experiment "${next.id}":`, err);
+    errorBannerEl.hidden = false;
+    errorBannerEl.textContent = `Error loading ${next.title}: ${err.message}`;
+  } finally {
+    if (token === switchToken) {
+      loadingEl.hidden = true;
+    }
+  }
+}
+
+// ─── Event Wiring ────────────────────────────────────────────────────
+resetBtn.addEventListener('click', () => {
+  if (!activeExp) return;
+  activeParams = { ...activeExp.defaultParams };
+  syncControlsVisibility();
+  activeExp.update({ ...activeParams });
+});
+
+cam3dBtn.addEventListener('click', () => transitionCamera('3d'));
+cam2dBtn.addEventListener('click', () => transitionCamera('2d'));
+quick3dBtn.addEventListener('click', () => transitionCamera('3d'));
+quick2dBtn.addEventListener('click', () => transitionCamera('2d'));
+quickRecenterBtn.addEventListener('click', () => transitionCamera(cameraMode));
+
+toggleLeftBtn.addEventListener('click', () => {
+  leftSidebar.classList.toggle('open');
+  rightSidebar.classList.remove('open');
+});
+toggleRightBtn.addEventListener('click', () => {
+  rightSidebar.classList.toggle('open');
+  leftSidebar.classList.remove('open');
+});
+
+if (graphToggleBtn) graphToggleBtn.addEventListener('click', () => labGraph.toggle());
+if (graphCloseBtn) graphCloseBtn.addEventListener('click', () => labGraph.setOpen(false));
+if (theoryToggleBtn) {
+  theoryToggleBtn.addEventListener('click', () => {
+    const shouldOpen = theoryModalEl.hidden || activeModalTab !== 'theory';
+    setTheoryOpen(shouldOpen, activeExp?.id, 'theory');
+  });
+}
+if (quizToggleBtn) {
+  quizToggleBtn.addEventListener('click', () => {
+    const shouldOpen = theoryModalEl.hidden || activeModalTab !== 'quiz';
+    setTheoryOpen(shouldOpen, activeExp?.id, 'quiz');
+  });
+}
+if (subtabTheoryBtn) {
+  subtabTheoryBtn.addEventListener('click', () => {
+    activeModalTab = 'theory';
+    if (theoryToggleBtn) theoryToggleBtn.classList.add('active');
+    if (quizToggleBtn) quizToggleBtn.classList.remove('active');
+    renderActiveModalTab(theoryExpSelectEl?.value || activeExp?.id || EXPERIMENTS[0].id);
+  });
+}
+if (subtabQuizBtn) {
+  subtabQuizBtn.addEventListener('click', () => {
+    activeModalTab = 'quiz';
+    if (theoryToggleBtn) theoryToggleBtn.classList.remove('active');
+    if (quizToggleBtn) quizToggleBtn.classList.add('active');
+    renderActiveModalTab(theoryExpSelectEl?.value || activeExp?.id || EXPERIMENTS[0].id);
+  });
+}
+if (theoryCloseBtn) theoryCloseBtn.addEventListener('click', () => setTheoryOpen(false));
+if (theoryBackdropEl) theoryBackdropEl.addEventListener('click', () => setTheoryOpen(false));
+if (theoryExpSelectEl) theoryExpSelectEl.addEventListener('change', () => renderActiveModalTab(theoryExpSelectEl.value));
+
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+  if (e.key === 'Escape' && theoryModalEl && !theoryModalEl.hidden) {
+    setTheoryOpen(false);
+    return;
+  }
+  if (e.key === 'v' || e.key === 'V') {
+    transitionCamera(cameraMode === '3d' ? '2d' : '3d');
+  } else if (e.key === 'r' || e.key === 'R') {
+    transitionCamera(cameraMode);
+  } else if (e.key === 'g' || e.key === 'G') {
+    labGraph.toggle();
+  } else if (e.key === 't' || e.key === 'T') {
+    setTheoryOpen(theoryModalEl.hidden || activeModalTab !== 'theory', activeExp?.id, 'theory');
+  } else if (e.key === 'q' || e.key === 'Q') {
+    setTheoryOpen(theoryModalEl.hidden || activeModalTab !== 'quiz', activeExp?.id, 'quiz');
+  }
+});
+
+// Responsive resize observer
+const resizeObserver = new ResizeObserver(() => {
+  const w = container.clientWidth || 800;
+  const h = Math.max(1, container.clientHeight || 600);
+  renderer.setSize(w, h, false);
+  perspCamera.aspect = w / h;
+  perspCamera.updateProjectionMatrix();
+  updateOrthoBounds();
+  if (labGraph.isOpen()) labGraph.render();
+});
+resizeObserver.observe(container);
+
+// ─── Animation Loop ──────────────────────────────────────────────────
+const clock = new THREE.Clock();
+let rafId = 0;
+
+function animate(now) {
+  rafId = requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const elapsed = clock.elapsedTime;
+
+  if (camTransition.active) {
+    stepCameraTransition(now);
+  } else {
+    controls.update();
+  }
+
+  if (activeExp && typeof activeExp.tick === 'function') {
+    activeExp.tick(elapsed, dt);
+  }
+
+  renderer.render(scene, activeCamera);
+}
+
+// ─── Static UI Translation & Language Switcher ───────────────────────
+function applyStaticTranslations() {
+  const lang = getLang();
+  for (const btn of document.querySelectorAll('.lang-pill')) {
+    btn.classList.toggle('active', btn.dataset.lang === lang);
+  }
+
+  const brandTitle = document.querySelector('.brand-title');
+  if (brandTitle && brandTitle.firstChild) {
+    brandTitle.firstChild.textContent = `${translateText('OPTICS LAB')} `;
+  }
+  const cam3dText = cam3dBtn?.lastChild;
+  if (cam3dText) cam3dText.textContent = ` ${translateText('3D Lab View')}`;
+
+  const theorySpan = theoryToggleBtn?.querySelector('span');
+  if (theorySpan) theorySpan.textContent = translateText('Theory & Guide');
+  const quizSpan = quizToggleBtn?.querySelector('span');
+  if (quizSpan) quizSpan.textContent = translateText('T/F Quiz');
+  if (subtabTheoryBtn) subtabTheoryBtn.textContent = translateText('Theory & Walkthrough');
+  if (subtabQuizBtn) subtabQuizBtn.textContent = translateText('Concept Check (T/F)');
+
+  const graphSpan = graphToggleBtn?.querySelector('span');
+  if (graphSpan) graphSpan.textContent = translateText('Lab Graph');
+
+  const benchChip = document.getElementById('bench-chip-text');
+  if (benchChip) benchChip.textContent = translateText('Bench: -10 to +10 cm');
+
+  const leftEyebrow = document.querySelector('#left-sidebar .section-eyebrow');
+  if (leftEyebrow) leftEyebrow.textContent = translateText('Experiments');
+
+  const rightEyebrow = document.querySelector('#right-sidebar .section-eyebrow');
+  if (rightEyebrow) rightEyebrow.textContent = translateText('Parameters');
+
+  const resetText = resetBtn?.lastChild;
+  if (resetText) resetText.textContent = ` ${translateText('Reset Defaults')}`;
+
+  const hudLabel = document.querySelector('.hud-label');
+  if (hudLabel) hudLabel.textContent = translateText('Governing Equation');
+
+  const quickLabel = document.querySelector('.camera-quick-card .section-eyebrow');
+  if (quickLabel) quickLabel.textContent = translateText('Quick View');
+  if (quick3dBtn) quick3dBtn.textContent = translateText('3D Perspective');
+  if (quick2dBtn) quick2dBtn.textContent = translateText('2D Schematic');
+  if (quickRecenterBtn) quickRecenterBtn.textContent = translateText('Recenter');
+
+  const recBtn = document.getElementById('graph-record-btn');
+  if (recBtn) recBtn.textContent = translateText('+ Point');
+  const clrBtn = document.getElementById('graph-clear-btn');
+  if (clrBtn) clrBtn.textContent = translateText('Clear');
+
+  const loadingSpan = loadingEl?.querySelector('span');
+  if (loadingSpan) loadingSpan.textContent = translateText('Loading optical bench…');
+
+  const footerRows = document.querySelectorAll('.sidebar-footer-note .footer-note-row');
+  if (footerRows[0]) {
+    footerRows[0].innerHTML = `<span class="kbd">${translateText('Drag')}</span><span>${translateText('Orbit')}</span><span class="kbd">${translateText('Scroll')}</span><span>${translateText('Zoom')}</span>`;
+  }
+  if (footerRows[1]) {
+    footerRows[1].innerHTML = `<span class="kbd">V</span><span>2D/3D</span><span class="kbd">G</span><span>${translateText('Graph')}</span><span class="kbd">T</span><span>${translateText('Theory')}</span>`;
+  }
+
+  buildTabs();
+  populateTheorySelect();
+  if (activeExp) {
+    highlightActiveTab(activeExp.id);
+    updateCameraUI(cameraMode, getPreset(activeExp));
+  }
+}
+
+const langSwitcherEl = document.getElementById('lang-switcher');
+if (langSwitcherEl) {
+  langSwitcherEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('.lang-pill');
+    if (btn && btn.dataset.lang) {
+      setLang(btn.dataset.lang);
+    }
+  });
+}
+
+onLangChange(() => {
+  applyStaticTranslations();
+  if (activeExp) {
+    switchExperiment(activeExp.id, false, { forceReload: true, preserveParams: true, keepCamera: true });
+  }
+  if (theoryModalEl && !theoryModalEl.hidden) {
+    renderActiveModalTab(theoryExpSelectEl?.value || activeExp?.id || EXPERIMENTS[0].id);
+  }
+});
+
+// ─── Boot ────────────────────────────────────────────────────────────
+async function boot() {
+  applyStaticTranslations();
+  try {
+    const bench = await loadAsset('opticalBench');
+    benchGroup.add(bench);
+  } catch (err) {
+    console.warn('Bench load fallback issue:', err);
+  }
+  await switchExperiment(EXPERIMENTS[0].id, true);
+  // Expose lightweight debug hook for automated inspection if needed
+  window.__opticsLab = {
+    switchExperiment,
+    setCameraMode: (m, instant = false) => transitionCamera(m, instant),
+    setGraphOpen: (open) => labGraph.setOpen(open),
+    setLang,
+    getLang,
+    getState: () => ({
+      activeId: activeExp?.id,
+      lang: getLang(),
+      cameraMode,
+      graphOpen: labGraph.isOpen(),
+      params: { ...activeParams },
+      rendererInfo: renderer.info.memory,
+    }),
+    experiments: EXPERIMENTS.map((e) => e.id),
+  };
+  requestAnimationFrame(animate);
+}
+
+boot();
+
+// Clean up on unload
+window.addEventListener('beforeunload', () => {
+  cancelAnimationFrame(rafId);
+  resizeObserver.disconnect();
+  envRT.dispose();
+  pmremGenerator.dispose();
+  disposeObject3D(benchGroup);
+  disposeObject3D(experimentGroup);
+  renderer.dispose();
+});
