@@ -24,6 +24,13 @@ const Y_MAX_CM = 6.2;   // world y ≈ +6.44
 const BENCH_EDGE_CM = 25.0;
 const IMAGE_CLIP_Y_CM = 5.4;
 const DEFAULT_LENS_RADIUS = 1.48;
+const SCREEN_MIN_CM = 2.0;
+const SCREEN_MAX_CM = 24.0;
+const SCREEN_W = 2.8;
+const SCREEN_H = 3.5;
+const SCREEN_CANVAS_W = 320;
+const SCREEN_CANVAS_H = 400;
+const SHARP_FOCUS_TOL_CM = 0.25;
 
 const COLORS = Object.freeze({
   axis: 0x38bdf8,
@@ -40,6 +47,8 @@ const COLORS = Object.freeze({
   irisRim: 0x38bdf8,
   convexFocus: 0x7dd3fc,
   concaveFocus: 0xc4b5fd,
+  sharpFocus: 0x34d399,
+  screenFrame: 0x38bdf8,
 });
 
 const ICON_SVG = `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -314,6 +323,529 @@ function createIrisMount(lensRadius) {
 }
 
 /**
+ * Matte dark opaque blocker card clipped over the upper half (y > 0) of the lens aperture.
+ * Demonstrates the classic physics exam principle: blocking half a lens dims the entire
+ * image to 50% brightness rather than cutting off half of the 'F'.
+ */
+function createHalfLensBlocker(lensRadius) {
+  const group = new THREE.Group();
+  group.name = 'halfLensOpaqueCard';
+  group.position.set(0, AXIS_Y, 0);
+
+  const cardW = lensRadius * 2 + 0.34;
+  const cardH = lensRadius + 0.22;
+  const cardT = 0.12;
+
+  // Matte dark charcoal cardboard texture for the -X and +X faces
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 160;
+  const ctx = c.getContext('2d');
+
+  ctx.fillStyle = '#141821';
+  ctx.fillRect(0, 0, c.width, c.height);
+
+  // Subtle matte paper fiber / diagonal hatching
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
+  ctx.lineWidth = 2;
+  for (let i = -160; i < 420; i += 14) {
+    ctx.beginPath();
+    ctx.moveTo(i, 0);
+    ctx.lineTo(i - 160, 160);
+    ctx.stroke();
+  }
+
+  // Subtle inset cardstock border
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(8, 8, c.width - 16, c.height - 18);
+
+  // Crimson cutoff stripe along bottom edge (y = 0 optical axis)
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(0, c.height - 7, c.width, 7);
+
+  // Clean subtle lab card label
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';
+  ctx.font = "700 18px 'JetBrains Mono', monospace";
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('OPAQUE CARD', c.width / 2, c.height * 0.42);
+
+  ctx.fillStyle = 'rgba(248, 113, 113, 0.9)';
+  ctx.font = "600 13px 'JetBrains Mono', monospace";
+  ctx.fillText('TOP HALF BLOCKED (y > 0)', c.width / 2, c.height * 0.66);
+
+  const cardTex = new THREE.CanvasTexture(c);
+  cardTex.colorSpace = THREE.SRGBColorSpace;
+  cardTex.minFilter = THREE.LinearFilter;
+
+  const faceMat = new THREE.MeshStandardMaterial({
+    map: cardTex,
+    roughness: 0.92,
+    metalness: 0.04,
+    transparent: true,
+    opacity: 0.97,
+  });
+  const edgeMat = new THREE.MeshStandardMaterial({
+    color: 0x0d1017,
+    roughness: 0.9,
+    metalness: 0.08,
+    transparent: true,
+    opacity: 0.97,
+  });
+
+  // Render above lens glass (renderOrder 5) and iris (9-10) while sitting squarely at x = 0
+  const cardMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(cardT, cardH, cardW),
+    [faceMat, faceMat, edgeMat, edgeMat, edgeMat, edgeMat]
+  );
+  cardMesh.position.set(0, cardH * 0.5, 0);
+  cardMesh.renderOrder = 11;
+  group.add(cardMesh);
+
+  // Crisp glowing crimson cutoff line along y = 0 (unmistakable in both 3D & 2D side views)
+  const cutEdge = new THREE.Mesh(
+    new THREE.BoxGeometry(cardT + 0.06, 0.036, cardW + 0.04),
+    new THREE.MeshBasicMaterial({
+      color: 0xef4444,
+      transparent: true,
+      opacity: 0.92,
+      toneMapped: false,
+    })
+  );
+  cutEdge.position.set(0, 0.018, 0);
+  cutEdge.renderOrder = 12;
+  group.add(cutEdge);
+
+  // Small spring binder clip at top of card gripping the lens rim
+  const clipMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    roughness: 0.35,
+    metalness: 0.85,
+  });
+  const clipBody = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.42), clipMat);
+  clipBody.position.set(0, cardH + 0.04, 0);
+  clipBody.renderOrder = 12;
+  group.add(clipBody);
+
+  const wireMat = new THREE.MeshStandardMaterial({
+    color: 0xcbd5e1,
+    roughness: 0.25,
+    metalness: 0.92,
+  });
+  for (const sx of [-0.08, 0.08]) {
+    const wire = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.014, 8, 18, Math.PI), wireMat);
+    wire.rotation.y = Math.PI / 2;
+    wire.position.set(sx, cardH + 0.12, 0);
+    wire.renderOrder = 12;
+    group.add(wire);
+  }
+
+  group.visible = false;
+  return group;
+}
+
+/**
+ * Draw an inverted or upright 'F' onto the 3D frosted viewing screen canvas,
+ * anchored accurately to the optical axis and applying exact geometric
+ * circle-of-confusion defocus blur.
+ */
+function drawViewingScreenCanvas(ctx, w, h, info) {
+  const {
+    isAtInfinity,
+    isReal,
+    ho,
+    u,
+    v,
+    screenX,
+    aperture,
+    visualGain,
+    brightnessPct,
+    coverHalfLens,
+    blurPxScreen,
+    isSharpOnScreen,
+  } = info;
+
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+
+  // Frosted translucent ground-glass acrylic base
+  const bg = ctx.createRadialGradient(cx, cy, 14, cx, cy, Math.max(w, h) * 0.62);
+  bg.addColorStop(0, 'rgba(28, 39, 58, 0.74)');
+  bg.addColorStop(0.68, 'rgba(15, 23, 38, 0.80)');
+  bg.addColorStop(1, 'rgba(8, 13, 24, 0.88)');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle frosted calibration grid
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+  ctx.lineWidth = 1;
+  const step = 32;
+  for (let gx = cx % step; gx < w; gx += step) {
+    ctx.beginPath();
+    ctx.moveTo(gx, 0);
+    ctx.lineTo(gx, h);
+    ctx.stroke();
+  }
+  for (let gy = cy % step; gy < h; gy += step) {
+    ctx.beginPath();
+    ctx.moveTo(0, gy);
+    ctx.lineTo(w, gy);
+    ctx.stroke();
+  }
+
+  // Optical axis dashed crosshair centered at (z = 0, y = AXIS_Y)
+  ctx.strokeStyle = isSharpOnScreen
+    ? 'rgba(52, 211, 153, 0.42)'
+    : 'rgba(148, 163, 184, 0.28)';
+  ctx.setLineDash([5, 4]);
+  ctx.beginPath();
+  ctx.moveTo(0, cy);
+  ctx.lineTo(w, cy);
+  ctx.moveTo(cx, 0);
+  ctx.lineTo(cx, h);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  const gain = clamp(visualGain, 0.08, 1.0);
+  const pxPerWorld = h / SCREEN_H;
+  const hasFilter = 'filter' in ctx;
+
+  // Projected light onto frosted screen
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(6, 6, w - 12, h - 38);
+  ctx.clip();
+
+  if (isAtInfinity) {
+    // Parallel beam -> broad unfocused amber glow
+    const blurAmt = clamp(10 + 14 * (aperture / 100), 6, 26);
+    const alpha = clamp(0.14 + 0.36 * gain, 0.1, 0.55);
+    const glow = ctx.createRadialGradient(cx, cy, 8, cx, cy, 110);
+    glow.addColorStop(0, `rgba(251, 191, 36, ${(alpha * 0.55).toFixed(3)})`);
+    glow.addColorStop(1, 'rgba(251, 191, 36, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    if (hasFilter) ctx.filter = `blur(${blurAmt.toFixed(1)}px)`;
+    drawLetterF2D(ctx, 96, {
+      fill: `rgba(253, 224, 71, ${alpha.toFixed(3)})`,
+      glow: `rgba(251, 191, 36, ${(alpha * 0.8).toFixed(3)})`,
+      tip: null,
+      shadowBlur: 24,
+    });
+    ctx.restore();
+  } else if (!isReal) {
+    // Virtual image: emerging rays diverge and CANNOT form a real image on the screen
+    const alpha = clamp(0.12 + 0.3 * gain, 0.08, 0.42);
+    const spread = clamp(78 + screenX * 4.5, 85, 165);
+    const wash = ctx.createRadialGradient(cx, cy, 10, cx, cy, spread);
+    wash.addColorStop(0, `rgba(167, 139, 250, ${(alpha * 0.65).toFixed(3)})`);
+    wash.addColorStop(0.55, `rgba(139, 92, 246, ${(alpha * 0.28).toFixed(3)})`);
+    wash.addColorStop(1, 'rgba(139, 92, 246, 0)');
+    ctx.fillStyle = wash;
+    ctx.fillRect(0, 0, w, h);
+  } else {
+    // Real image: chief ray from object tip hits y = -(ho / u) * screenX below optical axis
+    const projHWorld = Math.abs(ho / u) * screenX * Y_SCALE;
+    const projHPx = clamp(projHWorld * pxPerWorld, 18, h * 0.85);
+
+    // Align inverted 'F' stem center directly to z = 0 (x = cx), base at y = AXIS_Y (y = cy),
+    // tip extending downward to y = cy + projHPx, bars extending left (world +Z)
+    const stemW = projHPx * 0.17;
+    const topW = projHPx * 0.64;
+    const x0 = -topW * 0.46;
+    const stemCenterOffset = x0 + stemW * 0.5;
+    const anchorX = cx + stemCenterOffset;
+    const anchorY = cy + projHPx * 0.5;
+
+    // Energy spreads over the blur disc as defocus grows
+    const defocusFade = 1 / (1 + 0.032 * blurPxScreen);
+    const fillAlpha = clamp((0.12 + 0.86 * gain) * defocusFade, 0.1, 0.98);
+    const glowAlpha = clamp((0.14 + 0.78 * gain) * defocusFade, 0.08, 0.95);
+
+    // Soft ambient warm splash around the projected image on the frosted glass
+    const splashR = clamp(projHPx * 0.85 + blurPxScreen * 2.4 + 24, 48, 175);
+    const splash = ctx.createRadialGradient(
+      cx - topW * 0.25,
+      anchorY,
+      6,
+      cx - topW * 0.25,
+      anchorY,
+      splashR
+    );
+    splash.addColorStop(0, `rgba(251, 146, 60, ${(0.34 * gain * defocusFade).toFixed(3)})`);
+    splash.addColorStop(1, 'rgba(251, 146, 60, 0)');
+    ctx.fillStyle = splash;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.save();
+    ctx.translate(anchorX, anchorY);
+    ctx.scale(-1, -1); // True 180° point-inversion (top-bottom + left-right)
+
+    if (blurPxScreen > 0.25) {
+      if (hasFilter) {
+        ctx.filter = `blur(${blurPxScreen.toFixed(1)}px)`;
+        drawLetterF2D(ctx, projHPx, {
+          fill: `rgba(251, 146, 60, ${fillAlpha.toFixed(3)})`,
+          glow: `rgba(251, 146, 60, ${glowAlpha.toFixed(3)})`,
+          tip: `rgba(253, 224, 71, ${clamp(fillAlpha * 1.05, 0.12, 1).toFixed(3)})`,
+          shadowBlur: 10 + 12 * gain,
+        });
+      } else {
+        // Multi-sample ring fallback when Canvas2D filter is unavailable
+        const samples = 8;
+        const r = Math.min(blurPxScreen * 0.75, 18);
+        for (let i = 0; i < samples; i += 1) {
+          const ang = (i / samples) * Math.PI * 2;
+          ctx.save();
+          ctx.translate(Math.cos(ang) * r, Math.sin(ang) * r);
+          drawLetterF2D(ctx, projHPx, {
+            fill: `rgba(251, 146, 60, ${(fillAlpha / 3.4).toFixed(3)})`,
+            glow: null,
+            tip: null,
+          });
+          ctx.restore();
+        }
+      }
+    } else {
+      // Razor-sharp focus!
+      drawLetterF2D(ctx, projHPx, {
+        fill: `rgba(251, 146, 60, ${fillAlpha.toFixed(3)})`,
+        glow: `rgba(251, 146, 60, ${glowAlpha.toFixed(3)})`,
+        tip: `rgba(253, 224, 71, ${clamp(fillAlpha * 1.08, 0.18, 1).toFixed(3)})`,
+        shadowBlur: 8 + 14 * gain,
+      });
+    }
+    ctx.restore();
+  }
+  ctx.restore();
+
+  // Subtle translucent inner border matching focus status
+  ctx.strokeStyle = isSharpOnScreen
+    ? 'rgba(52, 211, 153, 0.88)'
+    : isReal && !isAtInfinity
+      ? 'rgba(56, 189, 248, 0.45)'
+      : 'rgba(167, 139, 250, 0.45)';
+  ctx.lineWidth = isSharpOnScreen ? 4 : 2;
+  ctx.strokeRect(3, 3, w - 6, h - 6);
+
+  // Crisp non-blurred footer telemetry strip on the viewing screen bezel
+  ctx.fillStyle = 'rgba(7, 11, 20, 0.84)';
+  ctx.fillRect(4, h - 34, w - 8, 30);
+
+  let statusText = 'DEFOCUSED';
+  let statusColor = '#fbbf24';
+  if (isAtInfinity) {
+    statusText = 'PARALLEL RAYS (u ≈ f)';
+    statusColor = '#fde68a';
+  } else if (!isReal) {
+    statusText = 'VIRTUAL · NO SCREEN FOCUS';
+    statusColor = '#c4b5fd';
+  } else if (isSharpOnScreen) {
+    statusText = 'SHARP FOCUS (x_s ≈ v)';
+    statusColor = '#6ee7b7';
+  } else {
+    statusText = `BLURRED · Δx = ${Math.abs(screenX - v).toFixed(1)} cm`;
+    statusColor = '#fdba74';
+  }
+
+  ctx.font = "700 12px 'JetBrains Mono', monospace";
+  ctx.fillStyle = statusColor;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(statusText, 12, h - 19);
+
+  const rightTxt = coverHalfLens ? `${brightnessPct}% · ½` : `${brightnessPct}%`;
+  ctx.fillStyle = '#bae6fd';
+  ctx.textAlign = 'right';
+  ctx.fillText(rightTxt, w - 12, h - 19);
+
+  ctx.restore();
+}
+
+/**
+ * Sleek movable 3D frosted translucent viewing screen mounted on a bench carrier
+ * pedestal seated at y = 0.
+ */
+function createMovableViewingScreen() {
+  const group = new THREE.Group();
+  group.name = 'movableViewingScreen';
+
+  const baseMat = new THREE.MeshStandardMaterial({
+    color: 0x111827,
+    roughness: 0.48,
+    metalness: 0.68,
+  });
+  const clampMat = new THREE.MeshStandardMaterial({
+    color: 0x1f2937,
+    roughness: 0.36,
+    metalness: 0.82,
+  });
+  const rodMat = new THREE.MeshStandardMaterial({
+    color: 0x94a3b8,
+    roughness: 0.26,
+    metalness: 0.92,
+  });
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: 0xd4a950,
+    roughness: 0.28,
+    metalness: 0.92,
+  });
+  const frameMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    roughness: 0.34,
+    metalness: 0.84,
+  });
+
+  // Bench saddle carrier resting cleanly at y = 0
+  const foot = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.2, 1.82), baseMat);
+  foot.position.y = 0.1;
+  group.add(foot);
+
+  const lipGeom = new THREE.BoxGeometry(0.76, 0.22, 0.12);
+  for (const sz of [-1, 1]) {
+    const lip = new THREE.Mesh(lipGeom, baseMat);
+    lip.position.set(0, -0.02, sz * 0.97);
+    group.add(lip);
+  }
+
+  const bottomFrameY = AXIS_Y - SCREEN_H * 0.5 - 0.06;
+  const holderH = Math.min(0.46, Math.max(0.24, bottomFrameY * 0.55));
+  const holder = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.24, holderH, 16), clampMat);
+  holder.position.y = 0.2 + holderH * 0.5;
+  group.add(holder);
+
+  // Brass locking thumbscrew on +Z side
+  const screwShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.24, 10), brassMat);
+  screwShaft.rotation.x = Math.PI / 2;
+  screwShaft.position.set(0, 0.2 + holderH * 0.62, 0.26);
+  group.add(screwShaft);
+  const screwKnob = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.09, 12), brassMat);
+  screwKnob.rotation.x = Math.PI / 2;
+  screwKnob.position.set(0, 0.2 + holderH * 0.62, 0.39);
+  group.add(screwKnob);
+
+  // Stainless steel vertical post rising into frame bottom
+  const rodLen = Math.max(0.2, bottomFrameY - 0.18);
+  const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, rodLen, 16), rodMat);
+  rod.position.y = 0.18 + rodLen * 0.5;
+  group.add(rod);
+
+  // Slim anodized aluminum screen frame (around SCREEN_W x SCREEN_H centered at AXIS_Y)
+  const frameDepth = 0.09;
+  const railThick = 0.08;
+  const topBar = new THREE.Mesh(
+    new THREE.BoxGeometry(frameDepth, railThick, SCREEN_W + railThick * 2),
+    frameMat
+  );
+  topBar.position.set(0, AXIS_Y + SCREEN_H * 0.5 + railThick * 0.5, 0);
+  const botBar = new THREE.Mesh(
+    new THREE.BoxGeometry(frameDepth, railThick, SCREEN_W + railThick * 2),
+    frameMat
+  );
+  botBar.position.set(0, AXIS_Y - SCREEN_H * 0.5 - railThick * 0.5, 0);
+  const frontBar = new THREE.Mesh(
+    new THREE.BoxGeometry(frameDepth * 0.72, SCREEN_H, railThick),
+    frameMat
+  );
+  frontBar.position.set(0, AXIS_Y, SCREEN_W * 0.5 + railThick * 0.5);
+  const backBar = new THREE.Mesh(
+    new THREE.BoxGeometry(frameDepth * 0.72, SCREEN_H, railThick),
+    frameMat
+  );
+  backBar.position.set(0, AXIS_Y, -SCREEN_W * 0.5 - railThick * 0.5);
+  group.add(topBar, botBar, frontBar, backBar);
+
+  // Subtle focus-status glowing bezel trim strips (emerald when razor-sharp!)
+  const ledMat = new THREE.MeshBasicMaterial({
+    color: COLORS.screenFrame,
+    transparent: true,
+    opacity: 0.78,
+    toneMapped: false,
+  });
+  const topLed = new THREE.Mesh(
+    new THREE.BoxGeometry(frameDepth + 0.02, 0.026, SCREEN_W + 0.04),
+    ledMat
+  );
+  topLed.position.set(0, AXIS_Y + SCREEN_H * 0.5 + 0.015, 0);
+  topLed.renderOrder = 13;
+  const botLed = new THREE.Mesh(
+    new THREE.BoxGeometry(frameDepth + 0.02, 0.026, SCREEN_W + 0.04),
+    ledMat
+  );
+  botLed.position.set(0, AXIS_Y - SCREEN_H * 0.5 - 0.015, 0);
+  botLed.renderOrder = 13;
+  group.add(topLed, botLed);
+
+  // Dynamic frosted translucent viewing panel backed by a reusable CanvasTexture
+  const screenCanvas = document.createElement('canvas');
+  screenCanvas.width = SCREEN_CANVAS_W;
+  screenCanvas.height = SCREEN_CANVAS_H;
+  const screenCtx = screenCanvas.getContext('2d');
+
+  const screenTex = new THREE.CanvasTexture(screenCanvas);
+  screenTex.colorSpace = THREE.SRGBColorSpace;
+  screenTex.minFilter = THREE.LinearFilter;
+  screenTex.magFilter = THREE.LinearFilter;
+
+  const faceMat = new THREE.MeshBasicMaterial({
+    map: screenTex,
+    transparent: true,
+    opacity: 0.94,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const faceMesh = new THREE.Mesh(new THREE.PlaneGeometry(SCREEN_W, SCREEN_H), faceMat);
+  faceMesh.rotation.y = Math.PI / 2; // Normal +X: local +X -> world -Z, local +Y -> world +Y
+  faceMesh.position.set(0, AXIS_Y, 0);
+  faceMesh.renderOrder = 12;
+  group.add(faceMesh);
+
+  let lastDrawKey = '';
+  group.updateScreen = (info) => {
+    const key = [
+      info.isAtInfinity ? 1 : 0,
+      info.isReal ? 1 : 0,
+      info.ho.toFixed(2),
+      info.u.toFixed(2),
+      Number.isFinite(info.v) ? info.v.toFixed(2) : 'inf',
+      info.screenX.toFixed(2),
+      Math.round(info.aperture),
+      info.brightnessPct,
+      info.coverHalfLens ? 1 : 0,
+      info.blurPxScreen.toFixed(2),
+      info.isSharpOnScreen ? 1 : 0,
+    ].join('|');
+
+    if (key === lastDrawKey) return;
+    lastDrawKey = key;
+
+    ledMat.color.set(
+      info.isSharpOnScreen
+        ? COLORS.sharpFocus
+        : info.isReal && !info.isAtInfinity
+          ? COLORS.screenFrame
+          : COLORS.virtualImage
+    );
+    ledMat.opacity = info.isSharpOnScreen ? 0.98 : 0.65;
+
+    drawViewingScreenCanvas(screenCtx, SCREEN_CANVAS_W, SCREEN_CANVAS_H, info);
+    screenTex.needsUpdate = true;
+  };
+
+  group.visible = false;
+  return group;
+}
+
+/**
  * Procedural 3D illuminated letter 'F' seated on the optical axis in the YZ plane
  * (parallel to the thin lens surface, normal along the X-axis / principal axis).
  * Normalized so its vertical stem runs along Y (0 -> 1.0) at x = 0, z = 0,
@@ -330,6 +862,9 @@ function createGlowingLetterF(
   const outer = new THREE.Group();
   const glyph = new THREE.Group();
   outer.add(glyph);
+
+  const baseCoreColor = new THREE.Color(color);
+  const baseTipColor = new THREE.Color(topHighlight);
 
   const coreMat = new THREE.MeshBasicMaterial({
     color,
@@ -483,7 +1018,11 @@ function createGlowingLetterF(
     outer.add(dashedGuide);
   }
 
-  outer.setF = (xCm, heightCm, { brightness = 1.0, clipped = false } = {}) => {
+  outer.setF = (
+    xCm,
+    heightCm,
+    { brightness = 1.0, visualGain = null, clipped = false } = {}
+  ) => {
     const absHWorld = Math.abs(heightCm) * Y_SCALE;
     if (absHWorld < 0.05) {
       outer.visible = false;
@@ -535,17 +1074,36 @@ function createGlowingLetterF(
       slideBackRail.scale.set(1, frameH, railT);
     }
 
-    // Modulate glow & opacity smoothly by physical image brightness
-    const b = clamp(brightness, 0.12, 1.5);
-    if (isVirtual) {
-      coreMat.opacity = clamp(0.16 + 0.28 * b, 0.14, 0.56);
-      haloMat.opacity = clamp(0.05 + 0.1 * b, 0.04, 0.22);
-      tipMat.opacity = clamp(0.32 + 0.45 * b, 0.28, 0.9);
-      if (outlineMat) outlineMat.opacity = clamp(0.45 + 0.4 * b, 0.42, 0.95);
+    // Modulate glow, color luminance & opacity smoothly by physical image brightness
+    if (visualGain !== null) {
+      const g = clamp(visualGain, 0.08, 1.0);
+      const colorMul = 0.48 + 0.52 * g;
+      coreMat.color.copy(baseCoreColor).multiplyScalar(colorMul);
+      tipMat.color.copy(baseTipColor).multiplyScalar(colorMul);
+      if (isVirtual) {
+        coreMat.opacity = clamp(0.11 + 0.34 * g, 0.1, 0.5);
+        haloMat.opacity = clamp(0.03 + 0.12 * g, 0.025, 0.18);
+        tipMat.opacity = clamp(0.24 + 0.54 * g, 0.2, 0.85);
+        if (outlineMat) outlineMat.opacity = clamp(0.35 + 0.5 * g, 0.3, 0.92);
+      } else {
+        coreMat.opacity = clamp(0.2 + 0.78 * g, 0.18, 0.98);
+        haloMat.opacity = clamp(0.03 + 0.25 * g, 0.025, 0.34);
+        tipMat.opacity = clamp(0.28 + 0.72 * g, 0.25, 1.0);
+      }
     } else {
-      coreMat.opacity = clamp(0.32 + 0.66 * b, 0.28, 1.0);
-      haloMat.opacity = clamp(0.06 + 0.24 * b, 0.05, 0.42);
-      tipMat.opacity = clamp(0.4 + 0.6 * b, 0.38, 1.0);
+      coreMat.color.copy(baseCoreColor);
+      tipMat.color.copy(baseTipColor);
+      const b = clamp(brightness, 0.12, 1.5);
+      if (isVirtual) {
+        coreMat.opacity = clamp(0.16 + 0.28 * b, 0.14, 0.56);
+        haloMat.opacity = clamp(0.05 + 0.1 * b, 0.04, 0.22);
+        tipMat.opacity = clamp(0.32 + 0.45 * b, 0.28, 0.9);
+        if (outlineMat) outlineMat.opacity = clamp(0.45 + 0.4 * b, 0.42, 0.95);
+      } else {
+        coreMat.opacity = clamp(0.32 + 0.66 * b, 0.28, 1.0);
+        haloMat.opacity = clamp(0.06 + 0.24 * b, 0.05, 0.42);
+        tipMat.opacity = clamp(0.4 + 0.6 * b, 0.38, 1.0);
+      }
     }
 
     topCap.visible = !clipped;
@@ -729,7 +1287,20 @@ function drawLetterF2D(
 }
 
 function drawPreviewCanvas(ctx, w, h, info) {
-  const { isAtInfinity, isReal, hi, ho, relativeBrightness, brightnessPct, aperture } = info;
+  const {
+    isAtInfinity,
+    isReal,
+    hi,
+    ho,
+    relativeBrightness,
+    visualGain,
+    brightnessPct,
+    aperture,
+    showScreen = false,
+    coverHalfLens = false,
+    blurPxPreview = 0,
+    isSharpOnScreen = false,
+  } = info;
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, w, h);
@@ -762,7 +1333,10 @@ function drawPreviewCanvas(ctx, w, h, info) {
   }
 
   // Emphasized center crosshair axes
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
+  ctx.strokeStyle =
+    showScreen && isSharpOnScreen
+      ? 'rgba(52, 211, 153, 0.38)'
+      : 'rgba(148, 163, 184, 0.24)';
   ctx.setLineDash([3, 3]);
   ctx.beginPath();
   ctx.moveTo(0, cy);
@@ -772,17 +1346,21 @@ function drawPreviewCanvas(ctx, w, h, info) {
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // Subtle ambient screen illumination modulated by brightness
-  const visualB = clamp(relativeBrightness, 0.1, 1.35);
+  // Subtle ambient screen illumination modulated by brightness & defocus
+  const visualB = visualGain != null ? clamp(visualGain, 0.08, 1.0) : clamp(relativeBrightness, 0.1, 1.35);
+  const defocusAtten = showScreen && isReal && !isAtInfinity ? 1 / (1 + 0.045 * blurPxPreview) : 1.0;
   const ambientGlow = ctx.createRadialGradient(cx, cy, 4, cx, cy, 74);
   if (isAtInfinity) {
-    ambientGlow.addColorStop(0, `rgba(251, 191, 36, ${(0.22 * clamp(visualB, 0.2, 1)).toFixed(3)})`);
+    ambientGlow.addColorStop(0, `rgba(251, 191, 36, ${(0.22 * clamp(visualB, 0.15, 1)).toFixed(3)})`);
     ambientGlow.addColorStop(1, 'rgba(251, 191, 36, 0)');
   } else if (isReal) {
-    ambientGlow.addColorStop(0, `rgba(251, 146, 60, ${(0.26 * clamp(visualB, 0.12, 1.1)).toFixed(3)})`);
+    ambientGlow.addColorStop(
+      0,
+      `rgba(251, 146, 60, ${(0.28 * clamp(visualB, 0.1, 1.1) * defocusAtten).toFixed(3)})`
+    );
     ambientGlow.addColorStop(1, 'rgba(251, 146, 60, 0)');
   } else {
-    ambientGlow.addColorStop(0, `rgba(167, 139, 250, ${(0.22 * clamp(visualB, 0.15, 1.1)).toFixed(3)})`);
+    ambientGlow.addColorStop(0, `rgba(167, 139, 250, ${(0.24 * clamp(visualB, 0.12, 1.1)).toFixed(3)})`);
     ambientGlow.addColorStop(1, 'rgba(167, 139, 250, 0)');
   }
   ctx.fillStyle = ambientGlow;
@@ -795,13 +1373,14 @@ function drawPreviewCanvas(ctx, w, h, info) {
   ctx.fillStyle = vignette;
   ctx.fillRect(0, 0, w, h);
 
+  const hasFilter = 'filter' in ctx;
+
   // Main projected 'F' image
   if (isAtInfinity) {
     ctx.save();
     ctx.translate(cx, cy);
-    const hasFilter = 'filter' in ctx;
     if (hasFilter) ctx.filter = 'blur(8px)';
-    const blurAlpha = clamp(0.18 + 0.42 * visualB, 0.14, 0.7);
+    const blurAlpha = clamp(0.14 + 0.44 * visualB, 0.1, 0.7);
     drawLetterF2D(ctx, 56, {
       fill: `rgba(253, 224, 71, ${blurAlpha.toFixed(3)})`,
       glow: `rgba(251, 191, 36, ${blurAlpha.toFixed(3)})`,
@@ -821,6 +1400,24 @@ function drawPreviewCanvas(ctx, w, h, info) {
       }
     }
     ctx.restore();
+  } else if (showScreen && !isReal) {
+    // Viewing screen is ON while image is virtual -> cannot focus on screen (diffuse wash)
+    const washAlpha = clamp(0.16 + 0.36 * visualB, 0.12, 0.52);
+    const wash = ctx.createRadialGradient(cx, cy, 4, cx, cy, 68);
+    wash.addColorStop(0, `rgba(167, 139, 250, ${washAlpha.toFixed(3)})`);
+    wash.addColorStop(0.6, `rgba(139, 92, 246, ${(washAlpha * 0.35).toFixed(3)})`);
+    wash.addColorStop(1, 'rgba(139, 92, 246, 0)');
+    ctx.fillStyle = wash;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.fillStyle = 'rgba(221, 214, 254, 0.82)';
+    ctx.font = "600 10px 'JetBrains Mono', monospace";
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('Diverging rays', cx, cy - 8);
+    ctx.fillStyle = 'rgba(196, 181, 253, 0.68)';
+    ctx.font = "500 9px 'JetBrains Mono', monospace";
+    ctx.fillText('(no focus on screen)', cx, cy + 8);
   } else {
     // Scale image proportionally to actual height, relative to nominal reference (ho = 1.9 -> 44 px)
     const refPx = 44 * (ho / 1.9);
@@ -828,28 +1425,53 @@ function drawPreviewCanvas(ctx, w, h, info) {
     const imgPx = clamp(imgPxRaw, 12, 132);
     const isCropped = imgPxRaw > 132;
 
-    const alpha = clamp(0.16 + 0.82 * Math.min(visualB, 1.0), 0.14, 1.0);
-    const extraBoost = visualB > 1.0 ? clamp((visualB - 1.0) * 14, 0, 16) : 0;
+    const alpha = clamp((0.12 + 0.86 * Math.min(visualB, 1.0)) * defocusAtten, 0.1, 1.0);
+    const extraBoost = relativeBrightness > 1.0 && !coverHalfLens ? clamp((relativeBrightness - 1.0) * 12, 0, 14) : 0;
 
     ctx.save();
     ctx.translate(cx, cy);
     if (isReal) {
       // True 2D screen image: 180° rotation (flipped BOTH top-bottom AND left-right!)
       ctx.scale(-1, -1);
-      drawLetterF2D(ctx, imgPx, {
-        fill: `rgba(251, 146, 60, ${alpha.toFixed(3)})`,
-        glow: `rgba(251, 146, 60, ${clamp(alpha * 0.9, 0.15, 1).toFixed(3)})`,
-        tip: `rgba(253, 224, 71, ${clamp(alpha * 1.05, 0.2, 1).toFixed(3)})`,
-        shadowBlur: 10 + 14 * Math.min(visualB, 1) + extraBoost,
-      });
+      const activeBlur = showScreen ? blurPxPreview : 0;
+      if (activeBlur > 0.25) {
+        if (hasFilter) {
+          ctx.filter = `blur(${activeBlur.toFixed(1)}px)`;
+          drawLetterF2D(ctx, imgPx, {
+            fill: `rgba(251, 146, 60, ${alpha.toFixed(3)})`,
+            glow: `rgba(251, 146, 60, ${clamp(alpha * 0.9, 0.12, 1).toFixed(3)})`,
+            tip: `rgba(253, 224, 71, ${clamp(alpha * 1.05, 0.14, 1).toFixed(3)})`,
+            shadowBlur: 10 + 12 * Math.min(visualB, 1),
+          });
+        } else {
+          const r = Math.min(activeBlur * 0.7, 10);
+          for (const [ox, oy] of [[-r, 0], [r, 0], [0, -r], [0, r]]) {
+            ctx.save();
+            ctx.translate(ox, oy);
+            drawLetterF2D(ctx, imgPx, {
+              fill: `rgba(251, 146, 60, ${(alpha * 0.34).toFixed(3)})`,
+              glow: null,
+              tip: null,
+            });
+            ctx.restore();
+          }
+        }
+      } else {
+        drawLetterF2D(ctx, imgPx, {
+          fill: `rgba(251, 146, 60, ${alpha.toFixed(3)})`,
+          glow: `rgba(251, 146, 60, ${clamp(alpha * 0.9, 0.15, 1).toFixed(3)})`,
+          tip: `rgba(253, 224, 71, ${clamp(alpha * 1.05, 0.2, 1).toFixed(3)})`,
+          shadowBlur: 10 + 14 * Math.min(visualB, 1) + extraBoost,
+        });
+      }
     } else {
       // Virtual image: upright translucent violet with dashed outline
       ctx.scale(1, 1);
       drawLetterF2D(ctx, imgPx, {
-        fill: `rgba(167, 139, 250, ${(alpha * 0.42).toFixed(3)})`,
-        glow: `rgba(167, 139, 250, ${(alpha * 0.72).toFixed(3)})`,
-        tip: `rgba(221, 214, 254, ${(alpha * 0.9).toFixed(3)})`,
-        stroke: `rgba(221, 214, 254, ${clamp(alpha * 0.88, 0.35, 0.95).toFixed(3)})`,
+        fill: `rgba(167, 139, 250, ${(alpha * 0.44).toFixed(3)})`,
+        glow: `rgba(167, 139, 250, ${(alpha * 0.74).toFixed(3)})`,
+        tip: `rgba(221, 214, 254, ${(alpha * 0.92).toFixed(3)})`,
+        stroke: `rgba(221, 214, 254, ${clamp(alpha * 0.88, 0.3, 0.95).toFixed(3)})`,
         dash: [4, 3],
         shadowBlur: 10 + 10 * Math.min(visualB, 1),
       });
@@ -863,6 +1485,15 @@ function drawPreviewCanvas(ctx, w, h, info) {
       ctx.textBaseline = 'top';
       ctx.fillText('MAG > frame', w - 8, 8);
     }
+  }
+
+  // Subtle emerald sharp-focus frame ring when viewing screen snaps into focus
+  if (showScreen && isSharpOnScreen && isReal && !isAtInfinity) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(52, 211, 153, 0.65)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(2, 2, w - 4, h - 4);
+    ctx.restore();
   }
 
   // Miniature 'Obj F' reference in top-left corner for instant orientation comparison
@@ -892,14 +1523,26 @@ function drawPreviewCanvas(ctx, w, h, info) {
   ctx.fillText('Obj F', 31, 46);
   ctx.restore();
 
-  // Orientation / 180° notice badge at bottom-left
+  // Orientation / focus status notice badge at bottom-left
   ctx.save();
-  const badgeText = isAtInfinity
+  let badgeText = isAtInfinity
     ? 'Unfocused (u ≈ f)'
     : isReal
       ? '180° inverted (screen)'
       : 'Upright (virtual)';
-  const badgeColor = isAtInfinity ? '#fde68a' : isReal ? '#fed7aa' : '#ddd6fe';
+  let badgeColor = isAtInfinity ? '#fde68a' : isReal ? '#fed7aa' : '#ddd6fe';
+  if (showScreen && !isAtInfinity) {
+    if (!isReal) {
+      badgeText = 'No screen focus';
+      badgeColor = '#ddd6fe';
+    } else if (isSharpOnScreen) {
+      badgeText = 'Sharp (x_s ≈ v)';
+      badgeColor = '#6ee7b7';
+    } else {
+      badgeText = `Blurred (${blurPxPreview.toFixed(0)}px)`;
+      badgeColor = '#fdba74';
+    }
+  }
   ctx.font = "600 9px 'JetBrains Mono', monospace";
   const tw = ctx.measureText(badgeText).width;
   ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
@@ -912,16 +1555,18 @@ function drawPreviewCanvas(ctx, w, h, info) {
   ctx.fillText(badgeText, 13, h - 14);
   ctx.restore();
 
-  // Small aperture / brightness pill at bottom-right
+  // Small aperture / half-lens / brightness pill at bottom-right
   ctx.save();
-  const brText = `${brightnessPct}% · ⌀${Math.round(aperture)}%`;
+  const brText = coverHalfLens
+    ? `${brightnessPct}% · ½ lens`
+    : `${brightnessPct}% · ⌀${Math.round(aperture)}%`;
   ctx.font = "600 9px 'JetBrains Mono', monospace";
   const btw = ctx.measureText(brText).width;
   ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
   ctx.beginPath();
   ctx.roundRect(w - btw - 18, h - 22, btw + 11, 16, 4);
   ctx.fill();
-  ctx.fillStyle = '#bae6fd';
+  ctx.fillStyle = coverHalfLens ? '#fde68a' : '#bae6fd';
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
   ctx.fillText(brText, w - 12, h - 14);
@@ -954,6 +1599,9 @@ export default {
     u: 10.0,
     ho: 1.9,
     aperture: 100,
+    showScreen: false,
+    screenX: 8.2,
+    coverHalfLens: false,
   },
   controls: [
     {
@@ -1005,6 +1653,29 @@ export default {
       unit: '%',
       decimals: 0,
     },
+    {
+      key: 'showScreen',
+      type: 'toggle',
+      label: 'Show Movable Viewing Screen',
+      hint: 'Slide or drag the frosted screen along the bench to hunt for sharpest focus (x_s ≈ v)',
+    },
+    {
+      key: 'screenX',
+      type: 'range',
+      label: 'Screen Position x_s',
+      min: 2.0,
+      max: 24.0,
+      step: 0.2,
+      unit: 'cm',
+      decimals: 1,
+      enabledWhen: (p) => Boolean(p.showScreen),
+    },
+    {
+      key: 'coverHalfLens',
+      type: 'toggle',
+      label: 'Cover Top Half of Lens (Opaque Card)',
+      hint: 'Classic exam question: covering half a lens dims the image to 50% — it does NOT cut off half the F!',
+    },
   ],
 
   async init(scene, ui) {
@@ -1029,6 +1700,26 @@ export default {
     // Adjustable dark anodized iris diaphragm ring mounted on the lens
     const irisMount = createIrisMount(lensRadius);
     root.add(irisMount);
+
+    // Matte dark opaque card covering the upper half (y > 0) of the lens aperture
+    const halfLensBlocker = createHalfLensBlocker(lensRadius);
+    root.add(halfLensBlocker);
+
+    // Movable 3D frosted translucent viewing screen on a bench carrier pedestal
+    const viewingScreen = createMovableViewingScreen();
+    root.add(viewingScreen);
+
+    const labelScreen = createTextSprite('Screen', {
+      fontSize: 24,
+      color: '#bae6fd',
+      bg: 'rgba(15, 23, 42, 0.88)',
+      borderColor: 'rgba(56, 189, 248, 0.55)',
+      paddingX: 11,
+      paddingY: 5,
+      scale: 0.0085,
+    });
+    labelScreen.visible = false;
+    root.add(labelScreen);
 
     // Glowing optical axis along y = OPTICAL_AXIS_Y
     const axisCore = new THREE.Mesh(
@@ -1147,6 +1838,30 @@ export default {
     });
     root.add(objectF, realImageF, virtualImageF);
 
+    // Generous invisible raycast drag targets for getDragHandles() / onDrag()
+    const dragHitMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.0,
+      depthWrite: false,
+    });
+    const objectDragMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.95, 1.0, 1.25),
+      dragHitMat
+    );
+    objectDragMesh.name = 'dragHandle_objectF';
+    objectDragMesh.userData.dragId = 'objectF';
+    root.add(objectDragMesh);
+
+    const screenDragMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.95, SCREEN_H + 0.6, SCREEN_W + 0.4),
+      dragHitMat
+    );
+    screenDragMesh.name = 'dragHandle_screen';
+    screenDragMesh.userData.dragId = 'screen';
+    screenDragMesh.visible = false;
+    root.add(screenDragMesh);
+
     const labelObj = createTextSprite('Object F', {
       fontSize: 25,
       color: '#fecdd3',
@@ -1212,7 +1927,9 @@ export default {
     // Subtle light-cone ribbon meshes filling the open aperture bundle
     const incidentCone = createLightConeMesh(COLORS.bundleRay, 0.065);
     const transmittedCone = createLightConeMesh(COLORS.realImage, 0.085);
-    root.add(incidentCone, transmittedCone);
+    const transmittedConePost = createLightConeMesh(COLORS.realImage, 0.065);
+    transmittedConePost.visible = false;
+    root.add(incidentCone, transmittedCone, transmittedConePost);
 
     // Three Principal Rays (incident + refracted solid beams)
     const ray1In = createLaserRay(COLORS.ray1, 0.026, 0.068);
@@ -1227,12 +1944,21 @@ export default {
       root.add(r);
     }
 
-    // Subtle aperture-edge bundle rays (top edge +apRadius, bottom edge -apRadius)
+    // Subtle aperture-edge bundle rays (top edge +apRadius, bottom edge -apRadius, lower-mid -0.5*apRadius)
     const bundleTopIn = createLaserRay(COLORS.bundleRay, 0.013, 0.032);
     const bundleTopOut = createLaserRay(COLORS.bundleRay, 0.013, 0.032);
     const bundleBotIn = createLaserRay(COLORS.bundleRay, 0.013, 0.032);
     const bundleBotOut = createLaserRay(COLORS.bundleRay, 0.013, 0.032);
-    for (const r of [bundleTopIn, bundleTopOut, bundleBotIn, bundleBotOut]) {
+    const bundleMidBotIn = createLaserRay(COLORS.bundleRay, 0.013, 0.032);
+    const bundleMidBotOut = createLaserRay(COLORS.bundleRay, 0.013, 0.032);
+    for (const r of [
+      bundleTopIn,
+      bundleTopOut,
+      bundleBotIn,
+      bundleBotOut,
+      bundleMidBotIn,
+      bundleMidBotOut,
+    ]) {
       r.userData.core.material.transparent = true;
       r.userData.core.material.opacity = 0.42;
       r.userData.halo.material.opacity = 0.14;
@@ -1240,6 +1966,8 @@ export default {
       r.userData.halo.renderOrder = 8;
       root.add(r);
     }
+    bundleMidBotIn.visible = false;
+    bundleMidBotOut.visible = false;
 
     // Virtual / construction dashed extensions
     const ray1Virt = createDashedLine(_tmpA, _tmpB, COLORS.ray1, 0.2, 0.14, 0.85);
@@ -1248,16 +1976,26 @@ export default {
     const ray3Aux = createDashedLine(_tmpA, _tmpB, COLORS.ray3, 0.18, 0.14, 0.7);
     const bundleTopVirt = createDashedLine(_tmpA, _tmpB, COLORS.bundleRay, 0.16, 0.16, 0.32);
     const bundleBotVirt = createDashedLine(_tmpA, _tmpB, COLORS.bundleRay, 0.16, 0.16, 0.32);
-    for (const d of [ray1Virt, ray2Virt, ray3Virt, ray3Aux, bundleTopVirt, bundleBotVirt]) {
+    const bundleMidBotVirt = createDashedLine(_tmpA, _tmpB, COLORS.bundleRay, 0.16, 0.16, 0.32);
+    for (const d of [
+      ray1Virt,
+      ray2Virt,
+      ray3Virt,
+      ray3Aux,
+      bundleTopVirt,
+      bundleBotVirt,
+      bundleMidBotVirt,
+    ]) {
       d.renderOrder = 10;
       d.visible = false;
       root.add(d);
     }
 
-    // Blocked ray stop indicators (shown on x = 0 mount/iris when |y_hit| > apRadius)
+    // Blocked ray stop indicators (shown on x = 0 mount/iris/opaque card)
     const blockDot1 = createBlockedMarker();
     const blockDot3 = createBlockedMarker();
-    root.add(blockDot1, blockDot3);
+    const blockDotTop = createBlockedMarker();
+    root.add(blockDot1, blockDot3, blockDotTop);
 
     // Small propagation direction cones on each principal ray
     const cone1In = createDirCone(COLORS.ray1);
@@ -1275,6 +2013,12 @@ export default {
       convexLens,
       concaveLens,
       irisMount,
+      halfLensBlocker,
+      viewingScreen,
+      labelScreen,
+      objectDragMesh,
+      screenDragMesh,
+      showScreen: false,
       principalPlane,
       marker2FL,
       markerFL,
@@ -1296,6 +2040,7 @@ export default {
       focusConvergeHalo,
       incidentCone,
       transmittedCone,
+      transmittedConePost,
       ray1In,
       ray1Out,
       ray2In,
@@ -1306,14 +2051,18 @@ export default {
       bundleTopOut,
       bundleBotIn,
       bundleBotOut,
+      bundleMidBotIn,
+      bundleMidBotOut,
       bundleTopVirt,
       bundleBotVirt,
+      bundleMidBotVirt,
       ray1Virt,
       ray2Virt,
       ray3Virt,
       ray3Aux,
       blockDot1,
       blockDot3,
+      blockDotTop,
       cone1In,
       cone1Out,
       cone2In,
@@ -1332,6 +2081,14 @@ export default {
     const u = clamp(Number(params.u) || 10, 1, 25);
     const ho = clamp(Number(params.ho) || 1.9, 0.6, 3.2);
     const aperture = clamp(Number(params.aperture) || 100, 25, 100);
+    const showScreen = Boolean(params.showScreen);
+    const screenX = clamp(
+      Number.isFinite(Number(params.screenX)) ? Number(params.screenX) : 8.2,
+      SCREEN_MIN_CM,
+      SCREEN_MAX_CM
+    );
+    const coverHalfLens = Boolean(params.coverHalfLens);
+    state.showScreen = showScreen;
 
     const apFrac = aperture / 100;
     const apRadiusWorld = state.lensRadius * apFrac;
@@ -1341,16 +2098,33 @@ export default {
     const { v, M, hi, isAtInfinity, isReal, isVirtual, caseLabel } = res;
 
     // Physically grounded relative image brightness:
-    // Scales as aperture² (area of open lens) and 1/M² (image flux density).
-    // Reference 100% = full aperture (100%) at unit magnification (u = 2f, |M| = 1).
+    // Scales as open lens area (aperture² * halfFactor) and 1/M² (image flux density).
+    // Covering the top half of the lens reduces open area to exact 50% (halfFactor = 0.5).
     const rawM = isAtInfinity ? 10 : Math.abs(M);
-    const relativeBrightness = apFrac * apFrac * clamp(1 / (rawM * rawM), 0.12, 2.2);
+    const halfFactor = coverHalfLens ? 0.5 : 1.0;
+    const magFlux = clamp(1 / (rawM * rawM), 0.12, 2.2);
+    const relativeBrightness = apFrac * apFrac * halfFactor * magFlux;
     const brightnessPct = Math.round(clamp(relativeBrightness * 100, 1, 220));
+    // Display luminance gain that guarantees unmistakable 50% visual dimming when half-covered
+    // across all object distances (even when 1/M² > 1).
+    const uncoveredGain = clamp(apFrac * apFrac * (0.28 + 0.72 * Math.min(magFlux / 1.25, 1.0)), 0.12, 1.0);
+    const visualGain = uncoveredGain * halfFactor;
 
-    // 1. Toggle lens mesh visibility, iris diaphragm & focal marker styling
+    // Geometric circle-of-confusion defocus blur on the movable viewing screen:
+    // blurPx ∝ aperture * |screenX - v| / v
+    const isRealFinite = isReal && !isAtInfinity && Number.isFinite(v) && v > 0;
+    const screenDeltaX = isRealFinite ? Math.abs(screenX - v) : Infinity;
+    const isSharpOnScreen = isRealFinite && screenDeltaX <= SHARP_FOCUS_TOL_CM;
+    const effectiveDelta = isRealFinite ? Math.max(0, screenDeltaX - 0.12) : 0;
+    const cocRatio = isRealFinite ? apFrac * (effectiveDelta / Math.max(0.5, v)) : 0;
+    const blurPxScreen = isRealFinite ? clamp(cocRatio * 74, 0, 34) : 22;
+    const blurPxPreview = isRealFinite ? clamp(cocRatio * 38, 0, 20) : 14;
+
+    // 1. Toggle lens mesh visibility, iris diaphragm, half-lens card & focal marker styling
     state.convexLens.visible = isConvex;
     state.concaveLens.visible = !isConvex;
     state.irisMount.setAperture(aperture);
+    state.halfLensBlocker.visible = coverHalfLens;
 
     const focusColor = isConvex ? COLORS.convexFocus : COLORS.concaveFocus;
     state.marker2FL.setColor(focusColor);
@@ -1370,13 +2144,64 @@ export default {
     state.labelFR.position.set(fW, labelY, 0);
     state.label2FR.position.set(2 * fW, labelY, 0);
 
-    // 2. Object glowing 'F' & label
+    // 2. Object glowing 'F', label & 3D drag hit target
     state.objectF.setF(-u, ho, { brightness: 1.0, clipped: false });
-    state.labelObj.position.set(-u * X_SCALE, AXIS_Y + ho * Y_SCALE + 0.44, 0);
+    const hoWorld = ho * Y_SCALE;
+    const szObj = clamp(hoWorld, 0.35, 3.0);
+    state.labelObj.position.set(-u * X_SCALE, AXIS_Y + hoWorld + 0.44, 0);
+    state.objectDragMesh.scale.set(
+      1,
+      Math.max(1.3, hoWorld + 0.65),
+      Math.max(1.0, szObj * 0.8 + 0.55)
+    );
+    state.objectDragMesh.position.set(-u * X_SCALE, AXIS_Y + hoWorld * 0.5, -0.24 * szObj);
+
+    // Movable 3D frosted viewing screen & its drag target
+    state.viewingScreen.visible = showScreen;
+    state.screenDragMesh.visible = showScreen;
+    state.labelScreen.visible = showScreen;
+    if (showScreen) {
+      const screenWorldX = screenX * X_SCALE;
+      state.viewingScreen.position.set(screenWorldX, 0, 0);
+      state.screenDragMesh.position.set(screenWorldX, AXIS_Y, 0);
+      state.viewingScreen.updateScreen({
+        isAtInfinity,
+        isReal,
+        ho,
+        u,
+        v,
+        screenX,
+        aperture,
+        visualGain,
+        brightnessPct,
+        coverHalfLens,
+        blurPxScreen,
+        isSharpOnScreen,
+      });
+
+      const scrTxt = isSharpOnScreen
+        ? `Screen x_s = ${screenX.toFixed(1)} cm · SHARP!`
+        : isRealFinite
+          ? `Screen x_s = ${screenX.toFixed(1)} cm · Blurred`
+          : `Screen x_s = ${screenX.toFixed(1)} cm`;
+      setDynamicSpriteText(state.labelScreen, scrTxt, {
+        fontSize: 24,
+        color: isSharpOnScreen ? '#6ee7b7' : '#bae6fd',
+        bg: isSharpOnScreen ? 'rgba(6, 38, 28, 0.9)' : 'rgba(15, 23, 42, 0.88)',
+        borderColor: isSharpOnScreen
+          ? 'rgba(52, 211, 153, 0.72)'
+          : 'rgba(56, 189, 248, 0.52)',
+        paddingX: 11,
+        paddingY: 5,
+        scale: 0.0084,
+      });
+      state.labelScreen.position.set(screenWorldX, AXIS_Y + SCREEN_H * 0.5 + 0.42, 0);
+    }
 
     const pObjTip = toWorld(-u, ho, new THREE.Vector3());
     const pCenter = toWorld(0, 0, new THREE.Vector3());
     const epsAp = 1e-4;
+    const rayMaxX = showScreen ? screenX : X_MAX_CM;
     let blockedCount = 0;
 
     // 3. Ray 1: Parallel to optical axis -> refracts through far F' (convex) / diverges from near F (concave)
@@ -1384,12 +2209,12 @@ export default {
     state.ray1In.setEndpoints(pObjTip, pLens1);
     placeDirCone(state.cone1In, pObjTip, pLens1, 0.5, 0.65);
 
-    const ray1Passes = Math.abs(ho) <= apRadiusCm + epsAp;
+    const ray1Passes = Math.abs(ho) <= apRadiusCm + epsAp && (!coverHalfLens || ho <= epsAp);
     if (ray1Passes) {
       state.blockDot1.visible = false;
       const slope1 = -ho / f;
       const len1 = Math.hypot(1, slope1);
-      const hit1 = clipRayToBox(0, ho, 1 / len1, slope1 / len1, X_MIN_CM, X_MAX_CM, Y_MIN_CM, Y_MAX_CM);
+      const hit1 = clipRayToBox(0, ho, 1 / len1, slope1 / len1, X_MIN_CM, rayMaxX, Y_MIN_CM, Y_MAX_CM);
       if (hit1) {
         const pEnd1 = toWorld(hit1.x, hit1.y, new THREE.Vector3());
         state.ray1Out.visible = true;
@@ -1410,22 +2235,22 @@ export default {
         state.ray1Virt.visible = false;
       }
     } else {
-      // Blocked by opaque lens mount / iris at x = 0!
+      // Blocked by opaque lens mount / iris / half-lens card at x = 0!
       blockedCount += 1;
       state.blockDot1.visible = true;
-      state.blockDot1.position.set(0, pLens1.y, 0.08);
+      state.blockDot1.position.set(0, pLens1.y, 0.09);
       state.ray1Out.visible = false;
       state.cone1Out.visible = false;
       state.ray1Virt.visible = false;
     }
 
-    // 4. Ray 2: Straight undeviated through optical center O (0, 0) (always inside aperture since ap >= 25%)
+    // 4. Ray 2: Straight undeviated through optical center O (0, 0) (y_hit = 0 <= 0 -> always passes!)
     state.ray2In.setEndpoints(pObjTip, pCenter);
     placeDirCone(state.cone2In, pObjTip, pCenter, 0.5, 0.7);
 
     const slope2 = -ho / u;
     const len2 = Math.hypot(1, slope2);
-    const hit2 = clipRayToBox(0, 0, 1 / len2, slope2 / len2, X_MIN_CM, X_MAX_CM, Y_MIN_CM, Y_MAX_CM);
+    const hit2 = clipRayToBox(0, 0, 1 / len2, slope2 / len2, X_MIN_CM, rayMaxX, Y_MIN_CM, Y_MAX_CM);
     if (hit2) {
       const pEnd2 = toWorld(hit2.x, hit2.y, new THREE.Vector3());
       state.ray2Out.visible = true;
@@ -1462,10 +2287,11 @@ export default {
       maxHitYWorld = Math.max(maxHitYWorld, hit3WorldY);
       minHitYWorld = Math.min(minHitYWorld, hit3WorldY);
 
-      const ray3Passes = Math.abs(yHit3) <= apRadiusCm + epsAp;
+      const ray3Passes =
+        Math.abs(yHit3) <= apRadiusCm + epsAp && (!coverHalfLens || yHit3 <= epsAp);
       if (ray3Passes) {
         state.blockDot3.visible = false;
-        const pEnd3 = toWorld(X_MAX_CM, yHit3, new THREE.Vector3());
+        const pEnd3 = toWorld(rayMaxX, yHit3, new THREE.Vector3());
         state.ray3Out.visible = true;
         state.ray3Out.setEndpoints(pLens3, pEnd3);
         placeDirCone(state.cone3Out, pLens3, pEnd3, 0.46, 0.7);
@@ -1490,10 +2316,10 @@ export default {
           state.ray3Aux.visible = false;
         }
       } else {
-        // Blocked by lens mount / iris at x = 0!
+        // Blocked by lens mount / iris / half-lens opaque card at x = 0!
         blockedCount += 1;
         state.blockDot3.visible = yHit3 >= Y_MIN_CM - 0.1 && yHit3 <= Y_MAX_CM + 0.1;
-        state.blockDot3.position.set(0, pLens3.y, 0.08);
+        state.blockDot3.position.set(0, pLens3.y, 0.09);
         state.ray3Out.visible = false;
         state.cone3Out.visible = false;
         state.ray3Virt.visible = false;
@@ -1509,7 +2335,7 @@ export default {
       state.blockDot3.visible = false;
     }
 
-    // 6. Aperture-bundle cone rays (top edge +apRadius, bottom edge -apRadius)
+    // 6. Aperture-bundle cone rays (top edge +apRadius, bottom edge -apRadius, plus lower-mid when half-covered)
     // Thin-lens exact paraxial deflection: m_out = (yHit - ho)/u - yHit/f
     const apEdge = apRadiusCm * 0.98;
     const pTopLens = toWorld(0, apEdge, new THREE.Vector3());
@@ -1523,18 +2349,47 @@ export default {
     const slopeBotOut = (-apEdge - ho) / u - -apEdge / f;
     const lenTop = Math.hypot(1, slopeTopOut);
     const lenBot = Math.hypot(1, slopeBotOut);
-    const hitTop = clipRayToBox(0, apEdge, 1 / lenTop, slopeTopOut / lenTop, X_MIN_CM, X_MAX_CM, Y_MIN_CM, Y_MAX_CM);
-    const hitBot = clipRayToBox(0, -apEdge, 1 / lenBot, slopeBotOut / lenBot, X_MIN_CM, X_MAX_CM, Y_MIN_CM, Y_MAX_CM);
 
     let pTopEnd = null;
     let pBotEnd = null;
-    if (hitTop) {
-      pTopEnd = toWorld(hitTop.x, hitTop.y, new THREE.Vector3());
-      state.bundleTopOut.visible = true;
-      state.bundleTopOut.setEndpoints(pTopLens, pTopEnd);
-    } else {
+
+    if (coverHalfLens) {
+      // Upper-half bundle ray (+apEdge > 0) is blocked by the opaque card with red stop marker!
+      state.blockDotTop.visible = true;
+      state.blockDotTop.position.set(0, pTopLens.y, 0.09);
       state.bundleTopOut.visible = false;
+      state.bundleTopVirt.visible = false;
+    } else {
+      state.blockDotTop.visible = false;
+      const hitTop = clipRayToBox(
+        0,
+        apEdge,
+        1 / lenTop,
+        slopeTopOut / lenTop,
+        X_MIN_CM,
+        rayMaxX,
+        Y_MIN_CM,
+        Y_MAX_CM
+      );
+      if (hitTop) {
+        pTopEnd = toWorld(hitTop.x, hitTop.y, new THREE.Vector3());
+        state.bundleTopOut.visible = true;
+        state.bundleTopOut.setEndpoints(pTopLens, pTopEnd);
+      } else {
+        state.bundleTopOut.visible = false;
+      }
     }
+
+    const hitBot = clipRayToBox(
+      0,
+      -apEdge,
+      1 / lenBot,
+      slopeBotOut / lenBot,
+      X_MIN_CM,
+      rayMaxX,
+      Y_MIN_CM,
+      Y_MAX_CM
+    );
     if (hitBot) {
       pBotEnd = toWorld(hitBot.x, hitBot.y, new THREE.Vector3());
       state.bundleBotOut.visible = true;
@@ -1543,29 +2398,82 @@ export default {
       state.bundleBotOut.visible = false;
     }
 
-    // Translucent transmitted cone ribbon from open aperture toward image tip (or box edge)
-    state.transmittedCone.material.color.set(
-      isAtInfinity ? 0xfbbf24 : isReal ? COLORS.realImage : COLORS.virtualImage
-    );
-    state.transmittedCone.setOpacity(
-      clamp(0.03 + 0.095 * Math.min(relativeBrightness, 1.2), 0.025, 0.13)
-    );
-    if (isReal && !isAtInfinity && v <= X_MAX_CM && Math.abs(hi) <= Y_MAX_CM + 1.5) {
+    // Extra subtle lower-half ray at y = -0.5 * apEdge when top half is covered
+    // so students clearly see multiple lower-half rays converging/diverging to form the complete 'F'
+    if (coverHalfLens) {
+      const yMidBot = -0.5 * apEdge;
+      const pMidBotLens = toWorld(0, yMidBot, new THREE.Vector3());
+      state.bundleMidBotIn.visible = true;
+      state.bundleMidBotIn.setEndpoints(pObjTip, pMidBotLens);
+      const slopeMidBotOut = (yMidBot - ho) / u - yMidBot / f;
+      const lenMidBot = Math.hypot(1, slopeMidBotOut);
+      const hitMidBot = clipRayToBox(
+        0,
+        yMidBot,
+        1 / lenMidBot,
+        slopeMidBotOut / lenMidBot,
+        X_MIN_CM,
+        rayMaxX,
+        Y_MIN_CM,
+        Y_MAX_CM
+      );
+      if (hitMidBot) {
+        state.bundleMidBotOut.visible = true;
+        state.bundleMidBotOut.setEndpoints(pMidBotLens, toWorld(hitMidBot.x, hitMidBot.y, _tmpC));
+      } else {
+        state.bundleMidBotOut.visible = false;
+      }
+      if (isVirtual) {
+        const backMid = clampTargetToBox(0, yMidBot, v, hi, X_MIN_CM, X_MAX_CM, Y_MIN_CM, Y_MAX_CM);
+        state.bundleMidBotVirt.visible = true;
+        state.bundleMidBotVirt.setEndpoints(pMidBotLens, toWorld(backMid.x, backMid.y, _tmpD));
+      } else {
+        state.bundleMidBotVirt.visible = false;
+      }
+    } else {
+      state.bundleMidBotIn.visible = false;
+      state.bundleMidBotOut.visible = false;
+      state.bundleMidBotVirt.visible = false;
+    }
+
+    // Translucent transmitted cone ribbon from open aperture toward image tip / viewing screen
+    const openUpperLens = coverHalfLens ? pCenter : pTopLens;
+    const openUpperEnd = coverHalfLens
+      ? hit2
+        ? toWorld(hit2.x, hit2.y, new THREE.Vector3())
+        : null
+      : pTopEnd;
+
+    const coneColor = isAtInfinity ? 0xfbbf24 : isReal ? COLORS.realImage : COLORS.virtualImage;
+    const coneOpacity = clamp(0.025 + 0.09 * visualGain, 0.02, 0.12);
+    state.transmittedCone.material.color.set(coneColor);
+    state.transmittedCone.setOpacity(coneOpacity);
+    state.transmittedConePost.material.color.set(coneColor);
+    state.transmittedConePost.setOpacity(coneOpacity * 0.78);
+    state.transmittedConePost.visible = false;
+
+    if (isRealFinite && v <= rayMaxX && Math.abs(hi) <= Y_MAX_CM + 1.5) {
       const pImgTip = toWorld(v, hi, _tmpC);
-      state.transmittedCone.setTriangle(pTopLens, pBotLens, pImgTip, -0.025);
-    } else if (pTopEnd && pBotEnd) {
-      state.transmittedCone.setQuad(pTopLens, pBotLens, pTopEnd, pBotEnd, -0.025);
+      state.transmittedCone.setTriangle(openUpperLens, pBotLens, pImgTip, -0.025);
+      // When viewing screen sits BEHIND v, show the diverging post-focus cone spreading onto the screen!
+      if (showScreen && screenX > v + 0.15 && openUpperEnd && pBotEnd) {
+        state.transmittedConePost.setTriangle(pImgTip, openUpperEnd, pBotEnd, -0.025);
+      }
+    } else if (openUpperEnd && pBotEnd) {
+      state.transmittedCone.setQuad(openUpperLens, pBotLens, openUpperEnd, pBotEnd, -0.025);
     } else {
       state.transmittedCone.visible = false;
     }
 
-    // Faint virtual backward extensions of the aperture-edge rays
+    // Faint virtual backward extensions of the open aperture-edge rays
     if (isVirtual) {
-      const backTop = clampTargetToBox(0, apEdge, v, hi, X_MIN_CM, X_MAX_CM, Y_MIN_CM, Y_MAX_CM);
+      if (!coverHalfLens) {
+        const backTop = clampTargetToBox(0, apEdge, v, hi, X_MIN_CM, X_MAX_CM, Y_MIN_CM, Y_MAX_CM);
+        state.bundleTopVirt.visible = true;
+        state.bundleTopVirt.setEndpoints(pTopLens, toWorld(backTop.x, backTop.y, _tmpC));
+      }
       const backBot = clampTargetToBox(0, -apEdge, v, hi, X_MIN_CM, X_MAX_CM, Y_MIN_CM, Y_MAX_CM);
-      state.bundleTopVirt.visible = true;
       state.bundleBotVirt.visible = true;
-      state.bundleTopVirt.setEndpoints(pTopLens, toWorld(backTop.x, backTop.y, _tmpC));
       state.bundleBotVirt.setEndpoints(pBotLens, toWorld(backBot.x, backBot.y, _tmpD));
     } else {
       state.bundleTopVirt.visible = false;
@@ -1613,22 +2521,52 @@ export default {
         state.dynamicStatusSprite.position.set(sideSign * 6.8, AXIS_Y + (hi >= 0 ? 1.05 : -1.05), 0);
       } else {
         const drawH = isClippedY ? Math.sign(hi) * IMAGE_CLIP_Y_CM : hi;
-        const imgF = isReal ? state.realImageF : state.virtualImageF;
-        const label = isReal ? state.labelRealImg : state.labelVirtualImg;
-        imgF.setF(v, drawH, { brightness: relativeBrightness, clipped: isClippedY });
-
         const tipYWorld = AXIS_Y + drawH * Y_SCALE;
         const labelOffset = hi >= 0 ? 0.36 : -0.36;
-        label.visible = true;
-        label.position.set(v * X_SCALE, tipYWorld + labelOffset, 0);
 
-        if (!isClippedY) {
+        // When movable viewing screen is ON for a real image:
+        // - If screen sits in front of or right on v (screenX <= v + 0.55), hide the 3D floating
+        //   realImageF so there is zero Z-fighting with the frosted screen's live projected 'F'.
+        // - If screen sits behind v (screenX > v + 0.55), render realImageF softly in mid-air
+        //   where the rays cross before diverging onto the screen.
+        const hideFloatingRealF = showScreen && isReal && screenX <= v + 0.55;
+        const aerialScreenGhost = showScreen && isReal && screenX > v + 0.55;
+
+        if (!hideFloatingRealF) {
+          const imgF = isReal ? state.realImageF : state.virtualImageF;
+          const label = isReal ? state.labelRealImg : state.labelVirtualImg;
+          imgF.setF(v, drawH, {
+            brightness: relativeBrightness,
+            visualGain: aerialScreenGhost ? visualGain * 0.42 : visualGain,
+            clipped: isClippedY,
+          });
+          label.visible = true;
+          label.position.set(v * X_SCALE, tipYWorld + labelOffset, 0);
+        }
+
+        const showConvergePoint =
+          !isClippedY && (!showScreen || !isReal || screenX >= v - SHARP_FOCUS_TOL_CM);
+        if (showConvergePoint) {
           state.convergeGroup.visible = true;
           state.convergeGroup.position.set(v * X_SCALE, tipYWorld, 0);
-          state.focusConvergeDot.material.color.set(isReal ? COLORS.realImage : COLORS.virtualImage);
-          state.focusConvergeHalo.material.color.set(isReal ? COLORS.realImage : COLORS.virtualImage);
-          state.focusConvergeHalo.material.opacity = clamp(0.18 + 0.25 * Math.min(relativeBrightness, 1), 0.14, 0.48);
-        } else {
+          state.focusConvergeDot.material.color.set(
+            isSharpOnScreen && showScreen
+              ? COLORS.sharpFocus
+              : isReal
+                ? COLORS.realImage
+                : COLORS.virtualImage
+          );
+          state.focusConvergeHalo.material.color.set(
+            isSharpOnScreen && showScreen
+              ? COLORS.sharpFocus
+              : isReal
+                ? COLORS.realImage
+                : COLORS.virtualImage
+          );
+          state.focusConvergeHalo.material.opacity = clamp(0.16 + 0.28 * visualGain, 0.12, 0.48);
+        }
+
+        if (isClippedY && !hideFloatingRealF) {
           setDynamicSpriteText(
             state.dynamicStatusSprite,
             `hᵢ = ${hi > 0 ? '+' : ''}${hi.toFixed(1)} cm (tall)`,
@@ -1650,20 +2588,41 @@ export default {
 
     // 8. Live 2D Image Preview Window (220×170 canvas)
     if (typeof state.ui.setImagePreview === 'function') {
-      const previewBadge = isAtInfinity
+      let previewBadge = isAtInfinity
         ? 'Blur (∞)'
         : isReal
           ? 'Real · 180°'
           : 'Virtual · Upright';
-      const previewTone = isAtInfinity ? 'warn' : isReal ? 'good' : 'info';
-      const previewCaption = isAtInfinity
-        ? `At focal plane (u ≈ f) · Brightness: ${brightnessPct}%`
+      let previewTone = isAtInfinity ? 'warn' : isReal ? 'good' : 'info';
+      const halfSuffix = coverHalfLens ? ' (½ lens)' : '';
+      let previewCaption = isAtInfinity
+        ? `At focal plane (u ≈ f) · Brightness: ${brightnessPct}%${halfSuffix}`
         : isReal
-          ? `180° inverted on screen · Brightness: ${brightnessPct}%`
-          : `Upright virtual image · Brightness: ${brightnessPct}%`;
+          ? `180° inverted on screen · Brightness: ${brightnessPct}%${halfSuffix}`
+          : `Upright virtual image · Brightness: ${brightnessPct}%${halfSuffix}`;
+
+      if (showScreen) {
+        if (isAtInfinity) {
+          previewBadge = 'Blur (∞)';
+          previewTone = 'warn';
+          previewCaption = `Screen x_s = ${screenX.toFixed(1)} cm · Parallel rays · Brightness: ${brightnessPct}%${halfSuffix}`;
+        } else if (!isReal) {
+          previewBadge = 'No Screen Focus';
+          previewTone = 'info';
+          previewCaption = `Virtual image cannot form on screen · Brightness: ${brightnessPct}%${halfSuffix}`;
+        } else if (isSharpOnScreen) {
+          previewBadge = 'Sharp Focus';
+          previewTone = 'good';
+          previewCaption = `Screen x_s = ${screenX.toFixed(1)} cm (≈ v) · Sharp! · Brightness: ${brightnessPct}%${halfSuffix}`;
+        } else {
+          previewBadge = 'Defocused';
+          previewTone = 'warn';
+          previewCaption = `Screen x_s = ${screenX.toFixed(1)} cm (Δx = ${screenDeltaX.toFixed(1)} cm) · Brightness: ${brightnessPct}%${halfSuffix}`;
+        }
+      }
 
       state.ui.setImagePreview({
-        title: "Projected 'F' Image",
+        title: showScreen ? "Viewing Screen 'F' Image" : "Projected 'F' Image",
         badge: previewBadge,
         badgeTone: previewTone,
         caption: previewCaption,
@@ -1674,8 +2633,13 @@ export default {
             hi,
             ho,
             relativeBrightness,
+            visualGain,
             brightnessPct,
             aperture,
+            showScreen,
+            coverHalfLens,
+            blurPxPreview,
+            isSharpOnScreen,
           }),
       });
     }
@@ -1812,7 +2776,29 @@ export default {
     // 10. HUD readout
     let note =
       'Only rays passing inside the open aperture transmit. Even if a principal ray is blocked by the iris/mount, aperture-edge rays still form the full (dimmer) F-image.';
-    if (isAtInfinity) {
+    if (coverHalfLens && showScreen) {
+      if (isRealFinite && isSharpOnScreen) {
+        note = `Sharp complete 'F' focused on screen at x_s ≈ v! Covering the top half of the lens blocks upper rays (red ⊗) and dims the image to 50% brightness (${brightnessPct}%) — it does NOT cut off half the F.`;
+      } else if (isRealFinite) {
+        note = `Top half of lens covered (50% brightness, complete F). Slide or drag the viewing screen toward v = ${v.toFixed(1)} cm to eliminate circle-of-confusion blur!`;
+      } else if (isVirtual) {
+        note = `Virtual image cannot be focused on the viewing screen (rays diverge). Covering the top half dims the complete virtual 'F' to 50% brightness (${brightnessPct}%).`;
+      } else {
+        note = 'Object at focal plane (u ≈ f): parallel emerging rays cannot focus on the screen; covering top half halves transmitted light.';
+      }
+    } else if (coverHalfLens) {
+      note = `Opaque card blocks all upper-half rays (y > 0, red ⊗), yet lower-half rays still form the COMPLETE 'F' image at 50% brightness (${brightnessPct}%) — covering half a lens never cuts off half the F!`;
+    } else if (showScreen) {
+      if (isAtInfinity) {
+        note = 'Object sits at the focal plane (u ≈ f): parallel emerging rays cannot focus on the viewing screen at any finite position.';
+      } else if (isVirtual) {
+        note = 'Virtual image (v < 0): emerging rays diverge, so no sharp image can be captured on the movable viewing screen.';
+      } else if (isSharpOnScreen) {
+        note = `Razor-sharp focus! Viewing screen x_s = ${screenX.toFixed(1)} cm matches v = ${v.toFixed(2)} cm (circle of confusion ≈ 0). Drag Object F or Screen along the bench to experiment!`;
+      } else {
+        note = `Screen at x_s = ${screenX.toFixed(1)} cm is ${screenDeltaX.toFixed(1)} cm from v = ${v.toFixed(2)} cm — rays spread into a circle of confusion. Slide or drag the screen to hunt for sharpest focus!`;
+      }
+    } else if (isAtInfinity) {
       note =
         'Object sits at the focal plane (u ≈ f): emerging rays are parallel, producing an unfocused blur at ∞.';
     } else if (blockedCount > 0) {
@@ -1823,6 +2809,57 @@ export default {
       note = `Image height (hᵢ = ${hi > 0 ? '+' : ''}${hi.toFixed(1)} cm) exceeds vertical display bounds; F-image is clipped at ±${IMAGE_CLIP_Y_CM.toFixed(1)} cm.`;
     }
 
+    const metrics = [
+      {
+        label: 'f',
+        value: `${f > 0 ? '+' : ''}${f.toFixed(1)} cm`,
+        tone: isConvex ? 'accent' : '',
+      },
+      {
+        label: 'u',
+        value: `${u.toFixed(1)} cm`,
+      },
+      {
+        label: 'v',
+        value: isAtInfinity ? '∞' : `${v > 0 ? '+' : ''}${v.toFixed(2)} cm`,
+        tone: isAtInfinity ? 'amber' : isReal ? 'amber' : 'accent',
+      },
+      {
+        label: 'M',
+        value: isAtInfinity ? '∞' : `${M > 0 ? '+' : ''}${M.toFixed(2)}×`,
+        tone: isAtInfinity ? 'amber' : '',
+      },
+      {
+        label: 'hᵢ',
+        value: isAtInfinity ? '∞' : `${hi > 0 ? '+' : ''}${hi.toFixed(2)} cm`,
+        tone: isAtInfinity ? 'amber' : isReal ? 'amber' : 'accent',
+      },
+      {
+        label: 'Aperture',
+        value: coverHalfLens ? `${Math.round(aperture)}% (½ cov.)` : `${Math.round(aperture)}%`,
+        tone: aperture < 60 || coverHalfLens ? 'amber' : 'accent',
+      },
+      {
+        label: 'Brightness',
+        value: `${brightnessPct}%`,
+        tone: brightnessPct < 45 || coverHalfLens ? 'amber' : 'emerald',
+      },
+      {
+        label: 'Image Type',
+        value: isAtInfinity ? 'At ∞' : isReal ? 'Real' : 'Virtual',
+        tone: isAtInfinity ? 'amber' : isReal ? 'emerald' : 'accent',
+      },
+    ];
+    if (showScreen) {
+      metrics.push({
+        label: 'Screen x_s',
+        value: isSharpOnScreen
+          ? `${screenX.toFixed(1)} cm (Sharp)`
+          : `${screenX.toFixed(1)} cm`,
+        tone: isSharpOnScreen ? 'emerald' : 'amber',
+      });
+    }
+
     state.ui.setHUD({
       formulaLatex: '\\frac{1}{f} = \\frac{1}{u} + \\frac{1}{v}, \\quad M = -\\frac{v}{u}',
       formulaText: '1/f = 1/u + 1/v,   M = -v/u',
@@ -1830,49 +2867,62 @@ export default {
         text: caseLabel,
         tone: isAtInfinity ? 'warn' : isReal ? 'good' : 'info',
       },
-      metrics: [
-        {
-          label: 'f',
-          value: `${f > 0 ? '+' : ''}${f.toFixed(1)} cm`,
-          tone: isConvex ? 'accent' : '',
-        },
-        {
-          label: 'u',
-          value: `${u.toFixed(1)} cm`,
-        },
-        {
-          label: 'v',
-          value: isAtInfinity ? '∞' : `${v > 0 ? '+' : ''}${v.toFixed(2)} cm`,
-          tone: isAtInfinity ? 'amber' : isReal ? 'amber' : 'accent',
-        },
-        {
-          label: 'M',
-          value: isAtInfinity ? '∞' : `${M > 0 ? '+' : ''}${M.toFixed(2)}×`,
-          tone: isAtInfinity ? 'amber' : '',
-        },
-        {
-          label: 'hᵢ',
-          value: isAtInfinity ? '∞' : `${hi > 0 ? '+' : ''}${hi.toFixed(2)} cm`,
-          tone: isAtInfinity ? 'amber' : isReal ? 'amber' : 'accent',
-        },
-        {
-          label: 'Aperture',
-          value: `${Math.round(aperture)}%`,
-          tone: aperture < 60 ? 'amber' : 'accent',
-        },
-        {
-          label: 'Brightness',
-          value: `${brightnessPct}%`,
-          tone: brightnessPct < 45 ? 'amber' : 'emerald',
-        },
-        {
-          label: 'Image Type',
-          value: isAtInfinity ? 'At ∞' : isReal ? 'Real' : 'Virtual',
-          tone: isAtInfinity ? 'amber' : isReal ? 'emerald' : 'accent',
-        },
-      ],
+      metrics,
       note,
     });
+  },
+
+  getDragHandles() {
+    if (!state || !state.objectDragMesh) return [];
+    const handles = [
+      {
+        id: 'objectF',
+        object: state.objectDragMesh,
+        mesh: state.objectDragMesh,
+        axis: 'x',
+        plane: 'xy',
+        cursor: 'ew-resize',
+        label: 'Drag Object F',
+      },
+    ];
+    if (state.showScreen && state.screenDragMesh) {
+      handles.push({
+        id: 'screen',
+        object: state.screenDragMesh,
+        mesh: state.screenDragMesh,
+        axis: 'x',
+        plane: 'xy',
+        cursor: 'ew-resize',
+        label: 'Drag Viewing Screen',
+      });
+    }
+    return handles;
+  },
+
+  onDrag(id, worldPos) {
+    if (!state || worldPos == null) return null;
+    const xVal = typeof worldPos === 'number' ? worldPos : worldPos.x;
+    if (!Number.isFinite(xVal)) return null;
+
+    if (id === 'objectF') {
+      const rawU = -xVal / X_SCALE;
+      const nextU = clamp(Math.round(rawU * 10) / 10, 1.0, 25.0);
+      if (state.ui && typeof state.ui.setParams === 'function') {
+        state.ui.setParams({ u: nextU });
+      }
+      return { u: nextU };
+    }
+
+    if (id === 'screen' && state.showScreen) {
+      const rawScreenX = xVal / X_SCALE;
+      const nextScreenX = clamp(Math.round(rawScreenX * 5) / 5, SCREEN_MIN_CM, SCREEN_MAX_CM);
+      if (state.ui && typeof state.ui.setParams === 'function') {
+        state.ui.setParams({ screenX: nextScreenX });
+      }
+      return { screenX: nextScreenX };
+    }
+
+    return null;
   },
 
   dispose(scene) {

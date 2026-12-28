@@ -1,5 +1,5 @@
 /**
- * Structured, student-friendly physics theory guides for all 12 optical bench experiments.
+ * Structured, student-friendly physics theory guides for all 24 optical bench experiments.
  * Targeted at HKDSE / A-Level / IB Physics standard with KaTeX-ready equations.
  */
 
@@ -1163,6 +1163,395 @@ export const THEORY_GUIDES = {
       'Use vacuum wavelength λ₀—NOT λ/n₂—with 2 n₂ t cosθ₂, because the factor n₂ already converts geometric path into optical path! Mixing both is the #1 thin-film exam error.',
       'Be ready to explain why an ultra-thin soap film (t ≪ λ) appears black: OPD ≈ 0, yet the top air→soap reflection flips by π while the bottom soap→air reflection has 0 shift, giving destructive interference.',
       'For AR coatings, note that t = λ₀ / (4n₂) cancels ONLY one design wavelength completely at normal incidence (usually mid-spectrum green ≈ 550 nm), which is why real coated camera lenses reflect a faint magenta/purple sheen.'
+    ]
+  },
+
+  curvedMirrors: {
+    title: 'Curved Mirrors (Spherical & Parabolic)',
+    category: 'Geometric Optics',
+    summary:
+      'Compares concave (converging) and convex (diverging) curved mirrors using principal ray tracing, the mirror equation, and exact spherical-versus-parabolic surface geometry. Explains why spherical mirrors suffer from spherical aberration on wide beams while parabolic mirrors bring every parallel ray to a razor-sharp focus—the backbone of reflecting telescopes, headlamps, makeup mirrors, and wide-angle safety mirrors.',
+    equations: [
+      {
+        label: 'Mirror Equation',
+        latex: '\\frac{1}{f} = \\frac{1}{u} + \\frac{1}{v}',
+        note: 'Real-is-positive convention: f > 0 concave, f < 0 convex; v > 0 real image in front of mirror, v < 0 virtual image behind mirror.'
+      },
+      {
+        label: 'Focal Length & Radius of Curvature',
+        latex: 'f = \\frac{R}{2}',
+        note: 'Exact in the paraxial limit (rays close to the optical axis); C sits at distance R = 2f from pole P.'
+      },
+      {
+        label: 'Linear Magnification',
+        latex: 'm = -\\frac{v}{u} = \\frac{h_i}{h_o}',
+        note: 'Negative m means an inverted real image; positive m means an upright virtual image.'
+      },
+      {
+        label: 'Linear Verification Form',
+        latex: '\\frac{1}{v} = -\\frac{1}{u} + \\frac{1}{f}',
+        note: 'Plotting 1/v against 1/u gives a straight line of slope −1 with both intercepts equal to 1/f.'
+      },
+      {
+        label: 'Parabolic Surface Profile (Zero Aberration)',
+        latex: 'x = -\\frac{y^2}{4f}',
+        note: 'Matches a sphere of radius R = 2f near the pole, while flattening gently toward the rim so ALL parallel rays converge strictly at F.'
+      }
+    ],
+    concepts: [
+      'In the real-is-positive sign convention for mirrors, a concave (converging) mirror has positive focal length (f > 0, R = 2f > 0), whereas a convex (diverging) mirror has negative focal length (f < 0). Unlike a lens, a mirror’s REAL image (v > 0, inverted) forms on the SAME (front) side as the object, while a VIRTUAL image (v < 0, upright) lies BEHIND the reflecting surface.',
+      'For a concave mirror, object distance u governs the image regime: u > 2f (beyond C) gives real, inverted, diminished; u = 2f (at C) gives real, inverted, same-size (v = 2f); f < u < 2f gives real, inverted, magnified; u = f launches a parallel beam (image at infinity, used in searchlights); and u < f forms a virtual, upright, magnified image (makeup/shaving/dentist mirror).',
+      'For any real object (u > 0), a convex mirror (f < 0) always diverges reflected rays, exclusively producing a virtual, upright, diminished image tucked between the pole P and the virtual focus F. That diminished image packs a much wider field of view, making convex mirrors ideal for car wing mirrors, blind-corner road mirrors, and shop surveillance.',
+      'Spherical aberration arises because a spherical arc of radius R = 2|f| only obeys f = R/2 for paraxial rays close to the optical axis. Wide outer (marginal) parallel rays strike the steeply curved rim and reflect across the axis CLOSER to the mirror than F (producing longitudinal aberration Δf > 0 and a blurred caustic).',
+      'A parabolic dish (x = −y² / 4f) bends slightly less sharply near its edges than a sphere of the same focal length. By exact reflection geometry, EVERY ray parallel to the axis—no matter how far out from the centre—converges cleanly to the single focal point F (Δf = 0), eliminating on-axis spherical aberration in astronomical telescopes, solar concentrators, and satellite dishes.'
+    ],
+    walkthrough: [
+      {
+        step: 'Sweep All Concave Image Regimes',
+        instruction:
+          'Select Mirror Type: Concave (f > 0) with Focal length |f| = 4.5 cm (so C = 2f = 9.0 cm). Drag Object distance u across 14.0 cm (diminished real), 9.0 cm (same-size real at C), 6.5 cm (magnified real), 4.5 cm (parallel beam at ∞), and 2.5 cm (magnified upright virtual).'
+      },
+      {
+        step: 'Verify Convex Wide-Field Imaging',
+        instruction:
+          'Switch Mirror Type to Convex (f < 0) and sweep Object distance u from 1.0 cm to 22.0 cm. Confirm the Image Type stays Virtual, Upright, Diminished throughout, with the virtual image always trapped between pole P and F (|v| < |f|).'
+      },
+      {
+        step: 'Compare Spherical vs Parabolic Aberration',
+        instruction:
+          'Return to Concave (f > 0) and enable Show Wide Parallel Aberration Beam. With Mirror Profile set to Spherical (Aberration), observe the outer red marginal rays crossing closer to the mirror than F (Δf > 0); then switch to Parabolic (Exact) and watch every ray snap to the exact focal point F (Δf = 0).'
+      },
+      {
+        step: 'Check the 1/v vs 1/u and v vs u Graphs',
+        instruction:
+          'Inspect the 1/v vs 1/u tab to verify the straight line of slope −1 crossing both axes at 1/f. Switch to the v vs u tab to see the rectangular hyperbola with vertical and horizontal asymptotes at u = f and v = f.'
+      }
+    ],
+    examTips: [
+      'Avoid the #1 shape-name mix-up: for MIRRORS, CONCAVE is converging (f > 0) and CONVEX is diverging (f < 0)—the exact opposite shape words from thin lenses! Anchor your memory to "converging = +f, diverging = −f".',
+      'Remember where real vs virtual images sit for a mirror: real images (v > 0) form IN FRONT of the mirror and can be projected onto a screen; virtual images (v < 0) form BEHIND the mirror and cannot be caught on a screen.',
+      'Use any two of the standard mirror principal rays in diagrams: (1) parallel to axis → reflects through F; (2) through F → reflects parallel; (3) through C (2f) → strikes normally and reflects straight back along itself; (4) to pole P → reflects symmetrically (θ_i = θ_r).',
+      'When explaining why reflecting telescopes, car headlamps, or satellite dishes use parabolic rather than spherical mirrors, state explicitly: "A parabolic mirror focuses all parallel rays—including outer marginal rays—to a single exact focal point, eliminating spherical aberration."'
+    ]
+  },
+
+  tirPrisms: {
+    title: '45° TIR Prisms & Retroreflectors',
+    category: 'Geometric Optics',
+    summary:
+      'Explores how 45°–90°–45° glass prisms harness lossless total internal reflection (TIR) to fold light through 90° (periscopes) or 180° (binocular Porro prisms), how 90° corner reflectors return any tilted beam strictly back toward its source, and why TIR prisms outperform thick back-silvered mirrors by eliminating ghost reflections and metallic losses.',
+    equations: [
+      {
+        label: 'Critical Angle (Glass–Air Interface)',
+        latex: '\\sin\\theta_c = \\frac{n_0}{n_g}',
+        note: 'For crown glass (n_g = 1.52) in air (n₀ = 1.00), θ_c ≈ 41.1°, safely below the 45° internal incidence angle.'
+      },
+      {
+        label: 'Minimum Refractive Index for 45° TIR',
+        latex: '\\theta_c \\le 45^\\circ \\implies n_g \\ge \\frac{n_0}{\\sin 45^\\circ} = \\sqrt{2} \\approx 1.414',
+        note: 'Below n_g = √2 ≈ 1.414, TIR fails abruptly at a 45° face and most light leaks out by refraction.'
+      },
+      {
+        label: '90° Corner Retroreflection',
+        latex: '\\delta_{\\text{total}} = 2\\theta_1 + 2\\theta_2 = 180^\\circ',
+        note: 'Because θ₁ + θ₂ = 90° on orthogonal faces, the outgoing ray always returns antiparallel (0° return deviation) regardless of tilt.'
+      },
+      {
+        label: 'Front-Surface Ghost Reflectance',
+        latex: 'R_0 = \\left(\\frac{n_g - 1}{n_g + 1}\\right)^2 \\approx 4\\%',
+        note: 'A thick silvered glass mirror reflects ~4% off its front air–glass surface before the main ~90% back-silvered bounce, producing faint offset ghost images.'
+      }
+    ],
+    concepts: [
+      'A 45°–90°–45° right-angled isosceles glass prism acts like a 100% lossless mirror when light enters perpendicular to a face (0° entry refraction) and hits an interior glass–air face at 45°. Because crown glass (n_g ≈ 1.52) has θc = arcsin(1/1.52) ≈ 41.1° < 45°, the beam undergoes complete Total Internal Reflection with zero metallic absorption.',
+      'To sustain TIR at 45° in air (n₀ = 1.00), the glass index must satisfy n_g ≥ 1 / sin 45° = √2 ≈ 1.414. Dropping n_g even slightly below 1.414 pushes θc above 45°, triggering a dramatic Fresnel cliff where reflectance plunges from 100% to a few percent and the beam escapes through the hypotenuse.',
+      'Orienting the same 45°–90°–45° prism two ways produces two classic optical components: entering a short leg gives ONE 45° TIR bounce off the hypotenuse to turn light by 90° (prism periscopes); entering the hypotenuse gives TWO 45° TIR bounces off the two perpendicular legs to turn light by 180° (Porro prisms in binoculars, which fold tube length and erect the image).',
+      'Two mutually perpendicular reflecting surfaces (a 90° corner reflector, or a 3D corner-cube prism with three orthogonal faces) always return an incoming ray strictly 180° back parallel to itself regardless of entry tilt angle, because the two incidence angles satisfy θ₁ + θ₂ = 90° and produce total deviation 2(θ₁ + θ₂) = 180°. This powers bicycle reflectors, road cat’s-eyes, and lunar laser-ranging reflectors.',
+      'Precision optical instruments prefer TIR prisms over thick back-silvered glass mirrors for three reasons: (1) strict 100% reflection at the TIR face vs ~90%–94% for silver/aluminium coatings; (2) ZERO offset double ("ghost") images from front-face Fresnel reflection and multiple internal bounces; and (3) no delicate metal coating to peel, scratch, or tarnish.'
+    ],
+    walkthrough: [
+      {
+        step: 'Test the n_g = √2 TIR Cliff',
+        instruction:
+          'Select Optical Configuration: 90° Periscope at Prism Index n_g = 1.52 and confirm Critical θc = 41.1° and Reflectance = 100% TIR. Slowly lower Prism Index n_g below 1.414 and watch TIR abruptly collapse as the beam leaks out through the hypotenuse—matching the vertical cliff on the Reflectance vs n_g graph.'
+      },
+      {
+        step: 'Trace the 180° Binocular Porro Prism',
+        instruction:
+          'Switch Optical Configuration to 180° Porro with n_g = 1.52. Observe the beam entering perpendicularly through the hypotenuse, bouncing twice at 45° off the two perpendicular legs, and exiting 180° backwards along a parallel displaced track.'
+      },
+      {
+        step: 'Verify Tilt-Invariant Retroreflection',
+        instruction:
+          'Select Optical Configuration: Retroreflector and sweep Beam Tilt Angle across −30° to +30°. Verify that the Return Dev readout stays locked at 0.0°—the reflected ray always travels straight back toward the emitter regardless of angle.'
+      },
+      {
+        step: 'Compare Ghost Mirror vs TIR Prism',
+        instruction:
+          'Switch to Ghost vs TIR to inspect a thick back-silvered plane mirror side-by-side with a 45° TIR prism. Spot the faint front-surface ghost ray and secondary internal ghosts hitting the mirror’s screen, contrasted with the single crisp 100% TIR spot from the prism.'
+      }
+    ],
+    examTips: [
+      'Memorise the exact threshold for 45° glass prisms in air: n_min = 1 / sin 45° = √2 ≈ 1.414. Always check whether the question places the prism in air (n₀ = 1.00) or underwater (n₀ = 1.33, where crown glass n = 1.52 FAILS TIR because θc ≈ 61° > 45°!).',
+      'For the classic 3-mark exam question "Why are 45° TIR prisms preferred over back-silvered plane mirrors in periscopes and binoculars?", list all three points: (1) ~100% reflection by TIR vs ~90% for silvering (brighter image); (2) no faint double/ghost images from the front glass surface; (3) no silvering to tarnish or peel off.',
+      'In a Porro prism diagram, show the beam entering perpendicularly through the HYPOTENUSE (not a short leg) and undergoing TWO 45° reflections off the perpendicular legs to reverse direction by 180°.',
+      'Be ready to prove in two lines why a 90° corner reflector returns rays parallel to the incoming beam: if the first angle of incidence is α, the second is 90° − α, so the total turn is (180° − 2α) + (180° − 2(90° − α)) = 180°.'
+    ]
+  },
+
+  brewsterGlare: {
+    title: 'Brewster’s Angle & Polaroid Glare',
+    category: 'Wave & Physical Optics',
+    summary:
+      'Demonstrates polarisation by reflection at a flat dielectric interface such as water, glass, or a wet road. At Brewster’s polarising angle (tan θ_B = n₂ / n₁), the reflected and refracted rays meet at 90°, forcing p-polarised reflection to zero so the reflected glare becomes 100% horizontally polarised—allowing vertically oriented Polaroid sunglasses to eliminate blinding glare completely.',
+    equations: [
+      {
+        label: 'Brewster’s Law (Polarising Angle)',
+        latex: '\\tan\\theta_B = \\frac{n_2}{n_1}',
+        note: 'Gives θ_B ≈ 53.1° for air–water (n₂ = 1.33) and θ_B ≈ 56.7° for air–glass (n₂ = 1.52).'
+      },
+      {
+        label: 'Orthogonal Ray Condition',
+        latex: '\\theta_B + \\theta_2 = 90^\\circ',
+        note: 'At Brewster’s angle, the reflected ray and refracted ray are strictly perpendicular to each other.'
+      },
+      {
+        label: 'Fresnel Reflectances (s- and p-Polarisations)',
+        latex: 'R_s = \\left(\\frac{\\sin(\\theta_1 - \\theta_2)}{\\sin(\\theta_1 + \\theta_2)}\\right)^2, \\qquad R_p = \\left(\\frac{\\tan(\\theta_1 - \\theta_2)}{\\tan(\\theta_1 + \\theta_2)}\\right)^2',
+        note: 'When θ₁ + θ₂ = 90°, tan(θ₁ + θ₂) → ∞, forcing vertical p-polarised reflectance R_p strictly to 0%.'
+      },
+      {
+        label: 'Degree of Polarisation & Glare Transmission',
+        latex: '\\text{DoP} = \\frac{|R_s - R_p|}{R_s + R_p}, \\qquad I_{\\text{glare}}(\\phi) = I_s \\sin^2\\phi + I_p \\cos^2\\phi',
+        note: 'With Polaroid transmission axis φ measured from vertical: φ = 0° blocks horizontal s-glare completely at θ_B.'
+      }
+    ],
+    concepts: [
+      'Unpolarised sunlight striking a flat horizontal surface (lake, car bonnet, wet asphalt) can be decomposed into two orthogonal electric-field components: s-polarisation (vibrating HORIZONTALLY, parallel to the surface) and p-polarisation (vibrating inside the vertical plane of incidence).',
+      'At Brewster’s angle θ_B = arctan(n₂ / n₁), Snell’s law ensures that θ_B + θ₂ = 90°—meaning the reflected ray and the refracted ray stand at a perfect right angle to each other.',
+      'Microscopically, reflected light is emitted by oscillating electrons in the surface driven by the refracted wave. Because a transverse oscillating dipole cannot radiate electromagnetic waves along its own axis of oscillation, the p-polarised dipoles (pointing straight along the reflected ray when θ_B + θ₂ = 90°) emit ZERO reflected light (R_p = 0%).',
+      'At θ₁ = θ_B, the reflected glare is therefore 100% linearly polarised in the horizontal (s) plane (DoP = 100%). Crucially, the REFRACTED beam entering the water or glass is NOT 100% polarised—it is only PARTIALLY polarised because it transmits 100% of the p-light alongside ~92% of the s-light!',
+      'Polaroid sunglasses have a VERTICAL transmission axis (φ = 0°) so they absorb horizontally polarised glare from horizontal roads and water while transmitting vertically polarised light from the scenery. Rotating the sunglasses 90° aligns them horizontally (φ = 90°) and lets the blinding glare straight through.'
+    ],
+    walkthrough: [
+      {
+        step: 'Hit Brewster’s Angle on Water',
+        instruction:
+          'Set Surface Index n₂ = 1.33 (water) and adjust Incident Sunlight Angle θ₁ to 53° (matching Brewster θ_B = 53.1°). Verify R_p (Vert) drops to 0.0%, Degree Pol. hits 100%, and the reflected and refracted rays form an exact 90° angle.'
+      },
+      {
+        step: 'Block Glare with Polaroid Sunglasses',
+        instruction:
+          'Keep θ₁ = 53° and toggle Wear Polaroid Sunglasses ON. Sweep Polaroid Transmission Axis φ from 0° (Vertical) to 90° (Horizontal) and watch Glare Passed climb from 0.0% to 100% on both the Sunglasses Glare View and the Glare vs φ graph.'
+      },
+      {
+        step: 'Compare Water, Glass & Diamond',
+        instruction:
+          'Raise Surface Index n₂ from 1.33 (water) to 1.52 (glass, θ_B = 56.7°) and 2.42 (diamond, θ_B = 67.5°). Watch the zero-reflectance dip of the cyan R_p curve march rightward on the R_s & R_p vs θ₁ graph while R_s never drops to zero.'
+      },
+      {
+        step: 'Test Partial Polarisation Away from θ_B',
+        instruction:
+          'Move Incident Sunlight Angle θ₁ away from θ_B (e.g., 25° or 75°) with n₂ = 1.33 and vertical Polaroids (φ = 0°). Notice R_p is now non-zero, Degree Pol. drops below 100%, and a small fraction of vertical glare still passes through.'
+      }
+    ],
+    examTips: [
+      'Be able to derive tan θ_B = n₂ / n₁ in two clean steps: start from θ_B + θ₂ = 90° ⇒ sin θ₂ = cos θ_B, substitute into Snell’s law n₁ sin θ_B = n₂ sin θ₂ = n₂ cos θ_B, and divide by n₁ cos θ_B.',
+      'Frequent exam trap: "At Brewster’s angle, is the refracted light completely polarised?" Answer: NO—only the REFLECTED beam is 100% linearly polarised (parallel to the surface); the refracted beam is only partially polarised because most s-light still enters the second medium.',
+      'Match surface orientation to Polaroid orientation carefully: glare off a HORIZONTAL lake or road is horizontally polarised → sunglasses need a VERTICAL transmission axis to block it (whereas glare off a vertical glass storefront is vertically polarised).',
+      'Always state that at θ₁ = θ_B, the angle between the reflected ray and refracted ray is 90°—this is often used to find θ₂ = 90° − θ_B directly without inverse sine.'
+    ]
+  },
+
+  rayleighResolution: {
+    title: 'Rayleigh Criterion & Resolution',
+    category: 'Wave & Physical Optics',
+    summary:
+      'Models how diffraction through a circular aperture spreads each distant point source into an Airy disk and limits an optical instrument’s ability to distinguish close binary stars or oncoming car headlights. Quantifies the Rayleigh resolution limit (θ_R = 1.22 λ / d), the 26.5% central intensity dip, and why larger apertures or shorter wavelengths sharpen angular resolution.',
+    equations: [
+      {
+        label: 'Rayleigh Criterion (Circular Aperture)',
+        latex: '\\theta_R \\approx \\frac{1.22\\,\\lambda}{d}',
+        note: 'Minimum resolvable angular separation (in radians!) for circular aperture diameter d and wavelength λ.'
+      },
+      {
+        label: 'Resolving Condition',
+        latex: '\\theta \\ge \\theta_R = \\frac{1.22\\,\\lambda}{d}',
+        note: 'Two point sources are resolved when their angular separation θ equals or exceeds the Airy disk radius θ_R.'
+      },
+      {
+        label: 'Linear Separation & Maximum Resolving Distance',
+        latex: '\\theta \\approx \\frac{s}{L} \\implies L_{\\max} = \\frac{s\\,d}{1.22\\,\\lambda}',
+        note: 'For two headlights or markings separated by distance s, they just separate into two points at range L_max.'
+      },
+      {
+        label: 'Airy Disk Intensity Profile',
+        latex: 'I(\\alpha) = I_0 \\left(\\frac{2 J_1(x)}{x}\\right)^2, \\qquad x = \\frac{\\pi d \\sin\\alpha}{\\lambda}',
+        note: 'J₁ is the first-order Bessel function; its first zero at x = 3.8317 yields sin α₁ = 1.22 λ / d.'
+      }
+    ],
+    concepts: [
+      'Even a mathematically perfect lens or telescope mirror free of all geometric aberrations cannot focus a distant star to a pinpoint: waves diffracting through its circular aperture of diameter d form a bright central Airy disk surrounded by faint concentric rings, with the first dark ring at sin θ_R = 1.22 λ / d.',
+      'When two distant incoherent point sources separated by angle θ are imaged together, their overlapping Airy patterns add in intensity (I_total = I₁ + I₂). If θ is much smaller than θ_R, the two central peaks fuse into a single smooth hump and cannot be distinguished (unresolved).',
+      'Rayleigh’s criterion defines the standard boundary of resolution: two equal point sources are JUST RESOLVED when the central maximum of one Airy disk falls directly on the first dark minimum of the other (θ = θ_R ≈ 1.22 λ / d). At this exact threshold, the summed intensity curve dips by ~26.5% at the midpoint (I_center / I_max ≈ 73.5%).',
+      'Because θ_R = 1.22 λ / d, BETTER resolving power means a SMALLER minimum angle θ_R. Resolution is sharpened in two fundamental ways: (1) increasing the aperture diameter d (the main reason astronomical observatories and radio interferometers are built enormous), or (2) decreasing the wavelength λ (why ultraviolet lithography and electron microscopes resolve far tinier features than visible light).',
+      'For two car headlights separated by s ≈ 1.4 m at range L, their angular separation is θ ≈ s / L. Far away, θ < θ_R so the eye’s pupil merges them into one bright lamp; once the car drives inside L_max = s d / (1.22 λ), the single glow cleanly splits into two distinct headlights.'
+    ],
+    walkthrough: [
+      {
+        step: 'Inspect the Exact Rayleigh Threshold',
+        instruction:
+          'Choose Scene Preset: Car Headlights (d = 2.0 mm, λ = 550 nm → Rayleigh θ_R = 0.336 mrad). Set Source Angular Separation θ to 0.34 mrad so Ratio θ / θ_R ≈ 1.00× and confirm Status reads Just Resolved (Rayleigh) with Central Dip ≈ 26.5% on the Intensity I(α) graph.'
+      },
+      {
+        step: 'Compare Unresolved vs Well Resolved',
+        instruction:
+          'Lower Source Angular Separation θ to 0.20 mrad and observe the two Airy disks merge into a single peak (Central Dip = 0%, Unresolved). Then raise θ past 0.50 mrad to watch a deep central valley open between two distinct bright spots.'
+      },
+      {
+        step: 'Sharpen Resolution by Widening Aperture d',
+        instruction:
+          'Hold θ = 0.25 mrad unresolved at d = 2.0 mm, then slide Circular Aperture Diameter d upward toward 4.0 mm. Watch Rayleigh θ_R halve on the θ_R vs Aperture d graph as the merged blob cleanly separates into two pinpoint sources.'
+      },
+      {
+        step: 'Test Wavelength Dependence (Blue vs Red)',
+        instruction:
+          'Select Scene Preset: Binary Stars (or set θ right near θ_R) and sweep Wavelength λ from 680 nm (red) down to 420 nm (violet/blue). Notice shorter wavelengths shrink the Airy disks and lower θ_R, resolving closer stars through the exact same aperture.'
+      }
+    ],
+    examTips: [
+      'Critical unit trap! θ_R = 1.22 λ / d gives the angle in RADIANS, NOT degrees. Convert λ from nm (× 10⁻⁹ m) and d from mm (× 10⁻³ m) before dividing; multiply by 1000 only if the question asks for milliradians (mrad).',
+      'Never confuse "larger θ_R" with "better resolution": BETTER resolution means being able to separate SMALLER angles, so it requires a SMALLER θ_R (larger d or shorter λ).',
+      'Memorise the standard full-mark definition of Rayleigh’s criterion: "Two point sources are just resolved when the central maximum of one diffraction pattern coincides with the first minimum (first dark ring) of the other."',
+      'Remember why radio telescopes must be hundreds of metres wide (or linked into km-scale arrays) to match a modest optical telescope’s resolution: radio wavelengths λ are ~10⁵–10⁶ times longer than visible light, so d must scale up enormously to keep λ / d small.'
+    ]
+  },
+
+  colourScattering: {
+    title: 'Colour Mixing & Rayleigh Scattering',
+    category: 'Atmospheric & Everyday Optics',
+    summary:
+      'Combines the atmospheric wave physics behind blue skies and fiery red sunsets (Rayleigh scattering, I ∝ 1/λ⁴) with everyday additive RGB colour mixing, selective reflection by opaque surfaces, and subtractive absorption by colour filters.',
+    equations: [
+      {
+        label: 'Rayleigh Scattering Law',
+        latex: 'I_{\\text{scat}}(\\lambda) \\propto \\frac{1}{\\lambda^4}',
+        note: 'Applies when scattering particles (N₂ / O₂ gas molecules, ~0.3 nm) are much smaller than the light wavelength λ.'
+      },
+      {
+        label: 'Blue-to-Red Scattering Ratio',
+        latex: '\\frac{I_{\\text{blue}}}{I_{\\text{red}}} = \\left(\\frac{\\lambda_{\\text{red}}}{\\lambda_{\\text{blue}}}\\right)^4 = \\left(\\frac{650}{450}\\right)^4 \\approx 4.35',
+        note: 'Air molecules scatter 450 nm blue light more than 4 times as strongly as 650 nm red light.'
+      },
+      {
+        label: 'Beer–Lambert Atmospheric Transmittance',
+        latex: 'T(\\lambda) = \\exp\\!\\left[-\\tau_0\\left(\\frac{\\lambda_0}{\\lambda}\\right)^4 L\\right]',
+        note: 'Along a long sunset path L (in air masses, AM), short wavelengths decay exponentially faster than long red wavelengths.'
+      },
+      {
+        label: 'RGB Selective Reflection & Filter Law',
+        latex: '\\mathbf{C}_{\\text{seen}} = \\mathbf{L}_{\\text{light}} \\odot \\mathbf{O}_{\\text{obj}} \\odot \\mathbf{F}_{\\text{filter}}',
+        note: 'Element-wise multiplication of [R, G, B] channels: a colour survives only if emitted by the light, reflected by the object, AND transmitted by the filter.'
+      }
+    ],
+    concepts: [
+      'Rayleigh scattering occurs when light strikes particles much smaller than its wavelength—such as atmospheric nitrogen and oxygen molecules (~0.3 nm ≪ 400–700 nm). Scattered intensity varies steeply as 1 / λ⁴, so blue light (450 nm) is scattered roughly 4.35× more strongly than red light (650 nm).',
+      'During the day, looking away from the Sun means seeing sunlight scattered sideways by air molecules into your eye. Because short blue wavelengths scatter far more strongly than long red ones, the daytime sky glows blue (violet scatters even more, but sunlight has less violet and human cone cells are far less sensitive to violet than blue).',
+      'Near sunrise and sunset, sunlight slices obliquely through a much thicker layer of atmosphere (L ≈ 8–10 AM vs 1.0 AM overhead at noon). By exponential Beer–Lambert attenuation T(λ), most blue and green light is scattered out along the long journey, leaving predominantly long-wavelength orange and red light in the direct beam.',
+      'Additive colour mixing adds coloured light beams together using the three primary colours Red, Green, and Blue (RGB): R + G = Yellow, G + B = Cyan, R + B = Magenta, and R + G + B = White. Displays, stage spotlights, and human retinal cones all operate on additive RGB mixing.',
+      'Opaque objects and colour filters work by selective reflection and subtractive absorption (C_seen = L ⊙ O ⊙ F): a yellow banana reflects R + G and absorbs B; a red apple reflects only R; a cyan filter transmits G + B and blocks R. Whenever no RGB channel survives all three stages—such as a red apple viewed through a cyan filter or lit solely by blue light—zero light reaches the eye and the object appears strictly BLACK.'
+    ],
+    walkthrough: [
+      {
+        step: 'Trace Noon Blue Sky to Fiery Red Sunset',
+        instruction:
+          'Select Experiment Mode: Rayleigh Sky & Sunset and start at Atmospheric Path = 1.0 AM (Noon). Check Blue / Red Scat. ≈ 4.35× and T (450 nm Blue) vs T (650 nm Red), then drag Atmospheric Path up to 9.0 AM to watch blue transmittance collapse on the T vs Path L graph as the horizon Sun turns deep red.'
+      },
+      {
+        step: 'Compare Scattering vs Transmittance Curves',
+        instruction:
+          'At Path Depth L = 4.5 AM, inspect the Rayleigh vs λ graph. Confirm that the blue (450/λ)⁴ scattering curve plunges sharply toward longer wavelengths while the orange transmittance curve T(λ) climbs steeply toward the red end.'
+      },
+      {
+        step: 'Verify Additive RGB Spotlight Mixing',
+        instruction:
+          'Switch Experiment Mode to RGB & Filters with 3D Object Colour: White and Colour Filter: None. Toggle pairs of Red (R), Green (G), and Blue (B) spotlights to verify R + G = Yellow, G + B = Cyan, R + B = Magenta, and all three = White.'
+      },
+      {
+        step: 'Test Subtractive Filter Blackout',
+        instruction:
+          'Turn all three RGB spotlights ON (white light), select 3D Object Colour: Red (Red Apple), and switch Colour Filter to Cyan. Read the Channel Multiplication table ([1,1,1] × [1,0,0] × [0,1,1] = [0,0,0]) and confirm the red apple turns completely Black!'
+      }
+    ],
+    examTips: [
+      'Distinguish Rayleigh scattering (air molecules ≪ λ, strong 1/λ⁴ preference → blue sky & red sunset) from Mie scattering (cloud water droplets ≥ λ, scatters all visible wavelengths roughly equally → white clouds and mist).',
+      'For full marks on "Why is the setting Sun red?", state BOTH factors: (1) sunlight travels a much longer distance through the atmosphere at low elevation, and (2) short-wavelength blue light is scattered out much more strongly (∝ 1/λ⁴), leaving long-wavelength red/orange light to reach the eye directly.',
+      'Solve every coloured-light / coloured-object / filter exam question reliably with [R, G, B] triples: White = [1,1,1], Yellow = [1,1,0], Cyan = [0,1,1], Magenta = [1,0,1], Red = [1,0,0], Green = [0,1,0], Blue = [0,0,1]. Multiply Light × Object × Filter channel by channel—[0,0,0] means BLACK!',
+      'Never say a red object "turns blue light into red light"—objects cannot create wavelengths absent from the illuminating light; they only reflect or absorb what arrives.'
+    ]
+  },
+
+  rippleTank: {
+    title: 'Ripple Tank (2D Wavefronts)',
+    category: 'Wave & Physical Optics',
+    summary:
+      'Visualises animated 2D water wavefronts in a classic ripple tank to demonstrate the universal wave phenomena of refraction (deep to shallow water), reflection off a plane barrier, and Huygens–Fresnel diffraction through a barrier gap—providing a direct macroscopic analogy for light waves.',
+    equations: [
+      {
+        label: 'Wave Equation',
+        latex: 'v = f\\lambda',
+        note: 'Wave speed v equals frequency f times wavelength λ; frequency f is fixed solely by the vibrating dipper/paddle.'
+      },
+      {
+        label: 'Deep-to-Shallow Refraction (Constant f)',
+        latex: 'n = \\frac{v_1}{v_2} = \\frac{\\lambda_1}{\\lambda_2} = \\frac{\\sin\\theta_1}{\\sin\\theta_2}',
+        note: 'Entering shallower water reduces speed v₂ and shrinks wavelength λ₂ = λ₁ / n while bending the wave toward the normal.'
+      },
+      {
+        label: 'Law of Wavefront Reflection',
+        latex: '\\theta_i = \\theta_r \\qquad (\\lambda_{\\text{ref}} = \\lambda_1,\\; v_{\\text{ref}} = v_1)',
+        note: 'At a plane barrier in uniform-depth water, reflection preserves frequency, speed, and wavelength completely.'
+      },
+      {
+        label: 'Gap Diffraction Spreading (Huygens’ Principle)',
+        latex: '\\sin\\theta \\approx \\frac{\\lambda}{a} \\qquad (a \\le \\lambda)',
+        note: 'Spreading grows widest (semicircular ripples) when gap width a is comparable to or smaller than wavelength λ.'
+      }
+    ],
+    concepts: [
+      'A wavefront is a continuous line joining neighbouring points oscillating in phase (such as wave crests). The distance between adjacent wavefronts equals one wavelength λ, and the ray showing wave travel direction is always drawn strictly PERPENDICULAR (90°) to the wavefronts.',
+      'When straight water waves cross from deep water over a submerged shelf into shallower water, wave speed decreases (v₂ < v₁) while frequency f stays strictly CONSTANT because it is dictated only by the vibrating paddle. From v = fλ, wavelength shrinks proportionally (λ₂ = λ₁ / n), visibly crowding the crests closer together.',
+      'If wavefronts meet the shallow boundary at an oblique angle θ₁, the end entering shallow water first slows down while the deep-water end races ahead. This swings the wavefront around so the travel direction bends TOWARD the normal (θ₂ < θ₁), obeying Snell’s law sin θ₁ / sin θ₂ = v₁ / v₂ = λ₁ / λ₂ = n—the exact wave explanation of optical refraction!',
+      'When wavefronts strike a rigid straight barrier in uniform deep water, they bounce off at an equal angle (θ_r = θ_i). Because water depth does not change, wave speed v, frequency f, and wavelength λ all remain completely unchanged after reflection.',
+      'By Huygens’ principle, every point inside a barrier gap acts as a secondary circular wavelet source. When gap width a is comparable to or smaller than λ (a ≤ λ), emerging wavefronts curve into wide semicircular arcs; when a ≫ λ, wavefronts pass mostly straight with slight edge curving. Crucially, diffraction changes wave direction and shape—NEVER frequency f, speed v, or wavelength λ.'
+    ],
+    walkthrough: [
+      {
+        step: 'Measure Deep-to-Shallow Refraction',
+        instruction:
+          'Select Ripple Tank Mode: Refraction (Deep→Shallow) with Wave Frequency f = 2.0 Hz, Refractive Ratio n = v₁/v₂ = 1.65, and Boundary / Barrier Angle = 30°. Toggle Freeze Wavefronts ON to compare the wider crests λ₁ in deep water against compressed crests λ₂ = λ₁ / n over the shallow shelf, and inspect the sin θ₂ vs sin θ₁ graph.'
+      },
+      {
+        step: 'Check Constant Frequency & λ = v / f',
+        instruction:
+          'Unfreeze and sweep Wave Frequency f from 1.0 Hz to 4.0 Hz while holding n = 1.65. Verify both λ₁ and λ₂ shrink inversely with f, yet the ratio λ₂ / λ₁ stays pinned at 1 / n on the λ₂ / λ₁ vs n graph.'
+      },
+      {
+        step: 'Verify Wavefront Reflection',
+        instruction:
+          'Switch Ripple Tank Mode to Reflection and vary Boundary / Barrier Angle from 10° to 50°. Confirm θ₂ (θᵣ) always equals θ₁ (θᵢ) and λ (Reflected) remains strictly identical to λ₁ (Deep).'
+      },
+      {
+        step: 'Compare Narrow vs Wide Gap Diffraction',
+        instruction:
+          'Switch to Gap Diffraction at f = 2.0 Hz (λ₁ = 1.80 cm). Slide Barrier Gap Width a from 4.5 cm (a / λ = 2.5, nearly straight beam) down to 0.8 cm (a / λ < 1, strong semicircular wavelets), and verify the trend on the Spread θ vs a/λ graph.'
+      }
+    ],
+    examTips: [
+      'Unbreakable refraction rule: crossing from deep to shallow water (or air to glass) NEVER changes frequency f! State explicitly: "f stays constant; v decreases, so λ = v / f decreases proportionally."',
+      'Watch angle definitions on wavefront diagrams: the angle between a wavefront and the boundary equals the angle between the ray and the normal! Always sketch perpendicular rays to double-check which way the wavefront bends.',
+      'Be ready to list TWO ways to make gap diffraction more pronounced: (1) make the gap width a narrower, OR (2) increase wavelength λ by LOWERING the paddle frequency f (students often mistakenly write "increase f"!).',
+      'Always state that neither reflection nor diffraction changes wave speed v, frequency f, or wavelength λ (assuming uniform water depth)—only refraction across a depth change alters v and λ.'
     ]
   }
 };

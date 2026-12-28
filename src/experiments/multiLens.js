@@ -34,12 +34,17 @@ const COLORS = Object.freeze({
   ray3: 0x34d399, // Through L1 near focus (or clean marginal fallback)
   convexFocus: 0x7dd3fc,
   concaveFocus: 0xc4b5fd,
+  alphaArc: 0xfde047, // Incident angle α at Objective L₁
+  betaArc: 0x34d399, // Emergent angle β at Eyepiece L₂
 });
+
+const ARC_SEGMENTS = 28;
 
 const PRESETS = Object.freeze({
   telescope: { lensCount: 2, f1: 6.0, f2: 3.0, d12: 9.0, u1: 16.0 },
   microscope: { lensCount: 2, f1: 2.5, f2: 4.0, d12: 9.5, u1: 3.6 },
   galilean: { lensCount: 2, f1: 6.0, f2: -2.5, d12: 3.5, u1: 14.0 },
+  terrestrial: { lensCount: 3, f1: 6.0, f2: 2.0, f3: 3.0, d12: 10.0, d23: 7.0, u1: 18.0 },
 });
 
 const ICON_SVG = `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -197,7 +202,7 @@ function solveSystem(f1, f2, f3, d12, d23, u1, ho, lensCount) {
   const invFeff = -C;
   const fEff = Math.abs(invFeff) < 1e-3 ? Infinity : 1 / invFeff;
 
-  return { steps, mTotal, fEff, invFeff };
+  return { steps, mTotal, fEff, invFeff, abcdD: D };
 }
 
 // ─── 3D Object & Visual Helpers ──────────────────────────────────────
@@ -461,6 +466,170 @@ function createFocusDot(color) {
   return group;
 }
 
+/**
+ * Subtle glowing XY-plane angle arc (filled additive wedge + crisp arc + twin halo arcs
+ * + optional dashed horizontal reference line + crisp floating label) for α and β.
+ */
+function createAngleArcVisual(color, labelText, labelOptions = {}) {
+  const group = new THREE.Group();
+  group.visible = false;
+
+  // Translucent glowing sector wedge (triangle fan)
+  const wedgeGeom = new THREE.BufferGeometry();
+  const wedgePos = new Float32Array(ARC_SEGMENTS * 3 * 3);
+  wedgeGeom.setAttribute('position', new THREE.BufferAttribute(wedgePos, 3));
+  const wedgeMat = new THREE.MeshBasicMaterial({
+    color,
+    transparent: true,
+    opacity: 0.16,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const wedgeMesh = new THREE.Mesh(wedgeGeom, wedgeMat);
+  wedgeMesh.renderOrder = 14;
+  wedgeMesh.frustumCulled = false;
+
+  // Crisp glowing main arc + subtle inner/outer additive halo lines
+  const makeArcLine = (opacity, additive) => {
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array((ARC_SEGMENTS + 1) * 3), 3)
+    );
+    const mat = new THREE.LineBasicMaterial({
+      color,
+      transparent: true,
+      opacity,
+      blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const line = new THREE.Line(geom, mat);
+    line.renderOrder = additive ? 15 : 16;
+    line.frustumCulled = false;
+    return line;
+  };
+
+  const arcMain = makeArcLine(0.96, false);
+  const arcGlowInner = makeArcLine(0.36, true);
+  const arcGlowOuter = makeArcLine(0.36, true);
+
+  // Subtle glowing vertex dot
+  const vertexDot = new THREE.Mesh(
+    new THREE.SphereGeometry(0.048, 10, 10),
+    new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.92,
+      toneMapped: false,
+    })
+  );
+  vertexDot.renderOrder = 16;
+
+  // Optional subtle horizontal dashed reference line (used when β is anchored off-axis at L2)
+  const refLine = createDashedLine(
+    new THREE.Vector3(),
+    new THREE.Vector3(1, 0, 0),
+    color,
+    0.16,
+    0.11,
+    0.58
+  );
+  refLine.renderOrder = 13;
+  refLine.visible = false;
+
+  const label = createTextSprite(labelText, {
+    fontSize: 26,
+    paddingX: 9,
+    paddingY: 3,
+    scale: 0.0078,
+    fontWeight: '700',
+    ...labelOptions,
+  });
+  label.renderOrder = 26;
+
+  group.add(wedgeMesh, refLine, arcGlowInner, arcGlowOuter, arcMain, vertexDot, label);
+
+  group.setArc = (
+    cx,
+    cy,
+    radius,
+    startAngle,
+    endAngle,
+    { showRefLine = false, refLen = 2.0, labelRadiusOffset = 0.44 } = {}
+  ) => {
+    const span = Math.abs(endAngle - startAngle);
+    if (
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy) ||
+      !Number.isFinite(radius) ||
+      !Number.isFinite(startAngle) ||
+      !Number.isFinite(endAngle) ||
+      radius < 0.2 ||
+      span < 0.015
+    ) {
+      group.visible = false;
+      return;
+    }
+
+    group.visible = true;
+    vertexDot.position.set(cx, cy, 0.02);
+
+    const wAttr = wedgeGeom.attributes.position;
+    const mAttr = arcMain.geometry.attributes.position;
+    const iAttr = arcGlowInner.geometry.attributes.position;
+    const oAttr = arcGlowOuter.geometry.attributes.position;
+    const rIn = Math.max(0.05, radius - 0.026);
+    const rOut = radius + 0.026;
+
+    for (let i = 0; i <= ARC_SEGMENTS; i += 1) {
+      const t = i / ARC_SEGMENTS;
+      const a = startAngle + (endAngle - startAngle) * t;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      mAttr.setXYZ(i, cx + ca * radius, cy + sa * radius, 0.022);
+      iAttr.setXYZ(i, cx + ca * rIn, cy + sa * rIn, 0.016);
+      oAttr.setXYZ(i, cx + ca * rOut, cy + sa * rOut, 0.016);
+
+      if (i < ARC_SEGMENTS) {
+        const aNext = startAngle + (endAngle - startAngle) * ((i + 1) / ARC_SEGMENTS);
+        const base = i * 3;
+        wAttr.setXYZ(base, cx, cy, 0.01);
+        wAttr.setXYZ(base + 1, cx + ca * radius, cy + sa * radius, 0.01);
+        wAttr.setXYZ(base + 2, cx + Math.cos(aNext) * radius, cy + Math.sin(aNext) * radius, 0.01);
+      }
+    }
+    wAttr.needsUpdate = true;
+    mAttr.needsUpdate = true;
+    iAttr.needsUpdate = true;
+    oAttr.needsUpdate = true;
+
+    refLine.visible = showRefLine;
+    if (showRefLine) {
+      _tmpA.set(cx, cy, 0.012);
+      _tmpB.set(cx + refLen, cy, 0.012);
+      refLine.setEndpoints(_tmpA, _tmpB);
+    }
+
+    // Place floating label along angle bisector with small-angle clearance nudge
+    const midAngle = 0.5 * (startAngle + endAngle);
+    const labelR = radius + labelRadiusOffset;
+    let lx = cx + Math.cos(midAngle) * labelR;
+    let ly = cy + Math.sin(midAngle) * labelR;
+    if (Math.abs(ly - cy) < 0.2) {
+      const sideSign = Math.sin(endAngle) >= 0 ? 1 : -1;
+      const edgeR = radius + 0.14;
+      lx = cx + Math.cos(endAngle) * edgeR;
+      ly = cy + sideSign * (Math.abs(Math.sin(endAngle)) * edgeR + 0.25);
+    }
+    label.position.set(lx, ly, 0.05);
+  };
+
+  return group;
+}
+
 function setDynamicSpriteText(sprite, text, options = {}) {
   if (sprite.userData.lastText === text) return;
   sprite.userData.lastText = text;
@@ -530,7 +699,7 @@ export default {
   shortTitle: 'Multi-Lens',
   formulaPreview: 'M = M₁·M₂(·M₃)',
   description:
-    'Interactive 2- or 3-lens optical bench modeling Keplerian telescopes, compound microscopes, Galilean optics, virtual objects (u₂ < 0), and total magnification via paraxial ray transfer.',
+    'Interactive 2- or 3-lens optical bench modeling Keplerian, Galilean & 3-lens terrestrial erecting telescopes, compound microscopes, virtual objects (u₂ < 0), angular magnification, and total magnification via paraxial ray transfer.',
   iconSvg: ICON_SVG,
   cameraPreset: {
     pos3D: [1.0, 5.4, 18.8],
@@ -560,6 +729,7 @@ export default {
         { label: 'Telescope', value: 'telescope' },
         { label: 'Microscope', value: 'microscope' },
         { label: 'Galilean', value: 'galilean' },
+        { label: 'Terrestrial (3L)', value: 'terrestrial' },
       ],
     },
     {
@@ -880,6 +1050,19 @@ export default {
       return { segs, virt, coneIn, coneOut };
     });
 
+    // Subtle glowing telescope angle arcs α (incident at L1) and β (emergent at L2)
+    const alphaArc = createAngleArcVisual(COLORS.alphaArc, 'α', {
+      color: '#fef08a',
+      bg: 'rgba(40, 28, 6, 0.88)',
+      borderColor: 'rgba(253, 224, 71, 0.65)',
+    });
+    const betaArc = createAngleArcVisual(COLORS.betaArc, 'β', {
+      color: '#a7f3d0',
+      bg: 'rgba(6, 36, 26, 0.88)',
+      borderColor: 'rgba(52, 211, 153, 0.65)',
+    });
+    root.add(alphaArc, betaArc);
+
     state = {
       root,
       ui,
@@ -902,6 +1085,8 @@ export default {
       convergeDot,
       convergeHalo,
       rays,
+      alphaArc,
+      betaArc,
       lastPreset: null,
       lastPresetFields: null,
       isApplyingPreset: false,
@@ -919,14 +1104,24 @@ export default {
         lensCount: Number(params.lensCount) === 3 ? 3 : 2,
         f1: Number(params.f1),
         f2: Number(params.f2),
+        f3: Number(params.f3),
         d12: Number(params.d12),
+        d23: Number(params.d23),
         u1: Number(params.u1),
       };
     } else if (!state.isApplyingPreset && incomingPreset !== state.lastPreset) {
       state.lastPreset = incomingPreset;
       const presetSpec = PRESETS[incomingPreset];
       if (presetSpec && typeof state.ui.setParams === 'function') {
-        state.lastPresetFields = { ...presetSpec };
+        state.lastPresetFields = {
+          lensCount: presetSpec.lensCount,
+          f1: presetSpec.f1,
+          f2: presetSpec.f2,
+          f3: presetSpec.f3 !== undefined ? presetSpec.f3 : Number(params.f3),
+          d12: presetSpec.d12,
+          d23: presetSpec.d23 !== undefined ? presetSpec.d23 : Number(params.d23),
+          u1: presetSpec.u1,
+        };
         state.isApplyingPreset = true;
         state.ui.setParams({ ...presetSpec, preset: incomingPreset });
         state.isApplyingPreset = false;
@@ -937,12 +1132,19 @@ export default {
       incomingPreset !== 'custom' &&
       state.lastPresetFields
     ) {
+      const is3 = Number(params.lensCount) === 3;
       const changed =
         Number(params.lensCount) !== state.lastPresetFields.lensCount ||
         Math.abs(Number(params.f1) - state.lastPresetFields.f1) > 1e-3 ||
         Math.abs(Number(params.f2) - state.lastPresetFields.f2) > 1e-3 ||
         Math.abs(Number(params.d12) - state.lastPresetFields.d12) > 1e-3 ||
-        Math.abs(Number(params.u1) - state.lastPresetFields.u1) > 1e-3;
+        Math.abs(Number(params.u1) - state.lastPresetFields.u1) > 1e-3 ||
+        (is3 &&
+          state.lastPresetFields.f3 !== undefined &&
+          Math.abs(Number(params.f3) - state.lastPresetFields.f3) > 1e-3) ||
+        (is3 &&
+          state.lastPresetFields.d23 !== undefined &&
+          Math.abs(Number(params.d23) - state.lastPresetFields.d23) > 1e-3);
       if (changed && typeof state.ui.setParams === 'function') {
         state.lastPreset = 'custom';
         state.isApplyingPreset = true;
@@ -962,7 +1164,15 @@ export default {
     const u1 = clamp(Number(params.u1) || 14.0, 2.0, 20.0);
     const ho = clamp(Number(params.ho) || 1.5, 0.6, 2.6);
 
-    state.lastPresetFields = { lensCount, f1: Number(params.f1), f2: Number(params.f2), d12: Number(params.d12), u1: Number(params.u1) };
+    state.lastPresetFields = {
+      lensCount,
+      f1: Number(params.f1),
+      f2: Number(params.f2),
+      f3: Number(params.f3),
+      d12: Number(params.d12),
+      d23: Number(params.d23),
+      u1: Number(params.u1),
+    };
 
     // Lens world positions matching requested bench framing
     const x1W = lensCount === 2 ? -4.0 : -5.2;
@@ -1055,10 +1265,16 @@ export default {
     const s2 = steps[1];
     const finalStep = steps[lensCount - 1];
     const isAfocal2 = lensCount === 2 && Math.abs(d12 - (f1 + f2)) < 0.35;
+    const isTelescope2 =
+      lensCount === 2 &&
+      (Math.abs(d12 - (f1 + f2)) < 0.8 ||
+        incomingPreset === 'telescope' ||
+        incomingPreset === 'galilean');
+    const mAng = -f1 / f2;
 
     // 3. Object glowing 'F' in YZ plane
     state.objectF.setF(xObjCm, ho, { flipLateral: false, clipped: false });
-    state.labelObj.position.set(clamp(xObjW, -10.5, 10.5), AXIS_Y + ho * Y_SCALE + 0.36, 0);
+    state.labelObj.position.set(clamp(xObjW, -11.8, 10.5), AXIS_Y + ho * Y_SCALE + 0.36, 0);
 
     // 4. Trace 3 color-coded paraxial rays seamlessly across ALL 2 or 3 lens planes
     const raySlopes0 = [
@@ -1084,6 +1300,10 @@ export default {
     const xLastLensCm = lensXsCm[lastLensIdx];
     const xFinalCm = finalStep.isAtInfinity ? NaN : xLastLensCm + finalStep.v;
     const hFinal = finalStep.hi;
+
+    let ray2HitL2Y = 0;
+    let ray2SlopeOut = 0;
+    let ray2EndWorld = null;
 
     for (let rIdx = 0; rIdx < 3; rIdx += 1) {
       const rayObj = state.rays[rIdx];
@@ -1142,6 +1362,14 @@ export default {
         const pEnd = toWorld(outHit.x, outHit.y, new THREE.Vector3());
         rayObj.segs[lensCount].setEndpoints(pStart, pEnd);
         placeDirCone(rayObj.coneOut, pStart, pEnd, 0.5, 0.85);
+        if (rIdx === 1) {
+          ray2HitL2Y = lastHitY;
+          ray2SlopeOut = lastSlopeOut;
+          ray2EndWorld = pEnd;
+        }
+      } else if (rIdx === 1) {
+        ray2HitL2Y = lastHitY;
+        ray2SlopeOut = lastSlopeOut;
       }
 
       // Dashed backward virtual extensions when final image is virtual (v_final < 0)
@@ -1163,6 +1391,54 @@ export default {
           toWorld(backEnd.x, backEnd.y, _tmpB)
         );
       }
+    }
+
+    // 4b. Telescope Angular Magnification angle arcs α (at Objective L₁) & β (at Eyepiece L₂)
+    if (isTelescope2) {
+      // α: incident angle of central chief ray (Ray 2) at Objective L₁ optical center
+      const thetaAlphaEnd = Math.atan2(ho * Y_SCALE, -u1 * X_SCALE);
+      const rAlpha = clamp(u1 * X_SCALE * 0.42, 0.55, 2.2);
+      state.alphaArc.setArc(x1W, AXIS_Y, rAlpha, Math.PI, thetaAlphaEnd, {
+        showRefLine: false,
+        labelRadiusOffset: 0.46,
+      });
+
+      // β: emergent angle of Ray 2 leaving Eyepiece L₂ (at real exit pupil on axis when clear, else at L₂ with horizontal reference)
+      const thetaBeta = Math.atan2(ray2SlopeOut * Y_SCALE, X_SCALE);
+      const dxExitCm = Math.abs(ray2SlopeOut) > 1e-4 ? -ray2HitL2Y / ray2SlopeOut : NaN;
+      const xExitCm = lensXsCm[1] + dxExitCm;
+      const useOnAxisExitPupil =
+        Number.isFinite(dxExitCm) && dxExitCm > 0.5 && xExitCm < X_MAX_CM - 6.0;
+
+      if (useOnAxisExitPupil) {
+        const bx = xExitCm * X_SCALE;
+        const by = AXIS_Y;
+        const availLen = ray2EndWorld ? Math.hypot(ray2EndWorld.x - bx, ray2EndWorld.y - by) : 4.0;
+        const rBeta = clamp(availLen * 0.44, 0.65, 1.9);
+        state.betaArc.setArc(bx, by, rBeta, 0, thetaBeta, {
+          showRefLine: false,
+          labelRadiusOffset: 0.44,
+        });
+      } else if (
+        ray2EndWorld &&
+        ray2HitL2Y >= Y_MIN_CM + 0.4 &&
+        ray2HitL2Y <= Y_MAX_CM - 0.4
+      ) {
+        const bx = x2W;
+        const by = AXIS_Y + ray2HitL2Y * Y_SCALE;
+        const availLen = Math.hypot(ray2EndWorld.x - bx, ray2EndWorld.y - by);
+        const rBeta = clamp(availLen * 0.44, 0.65, 1.85);
+        state.betaArc.setArc(bx, by, rBeta, 0, thetaBeta, {
+          showRefLine: true,
+          refLen: rBeta + 0.55,
+          labelRadiusOffset: 0.44,
+        });
+      } else {
+        state.betaArc.visible = false;
+      }
+    } else {
+      state.alphaArc.visible = false;
+      state.betaArc.visible = false;
     }
 
     // Adjust principal plane dashed heights to span active ray hits cleanly
@@ -1256,8 +1532,8 @@ export default {
       const clippedY = Math.abs(hFinal) > IMAGE_CLIP_Y_CM;
       const drawH = clippedY ? Math.sign(hFinal) * IMAGE_CLIP_Y_CM : hFinal;
       const targetF = isFinalReal ? state.finalRealF : state.finalVirtualF;
-      // Lateral flip when real/inverted (physical image rotation (y, z) = M_tot*(y_o, z_o))
-      const flipLateral = isFinalReal || finalMIsNeg;
+      // Lateral flip when inverted (physical image rotation (y, z) = M_tot*(y_o, z_o))
+      const flipLateral = finalMIsNeg;
       targetF.setF(xFinalCm, drawH, { flipLateral, clipped: clippedY });
 
       const tipYW = AXIS_Y + drawH * Y_SCALE;
@@ -1311,14 +1587,24 @@ export default {
       badge = { text: 'Virtual Final', tone: 'info' };
     }
 
-    const formulaLatex =
-      '\\frac{1}{f_i} = \\frac{1}{u_i} + \\frac{1}{v_i}, \\quad M_{\\text{tot}} = M_1 M_2' +
-      (lensCount === 3 ? ' M_3' : '');
+    const formulaLatex = isTelescope2
+      ? '\\frac{1}{f_i} = \\frac{1}{u_i} + \\frac{1}{v_i}, \\quad M_{\\text{ang}} = \\frac{\\beta}{\\alpha} = -\\frac{f_1}{f_2}'
+      : '\\frac{1}{f_i} = \\frac{1}{u_i} + \\frac{1}{v_i}, \\quad M_{\\text{tot}} = M_1 M_2' +
+        (lensCount === 3 ? ' M_3' : '');
+
+    const mAngDecimals = Math.abs(mAng * 10 - Math.round(mAng * 10)) < 0.005 ? 1 : 2;
+    const mAngStr = `${mAng > 0 ? '+' : ''}${mAng.toFixed(mAngDecimals)}×`;
 
     let note =
       'Paraxial ray transfer: slope′ = slope − y/fᵢ at each lens plane. All 3 rays converge at the final image even when intermediate images are virtual.';
     if (isAfocal2) {
-      note = `Afocal system (d₁₂ ≈ f₁ + f₂ = ${(f1 + f2).toFixed(1)} cm): parallel light in → parallel light out; angular magnification M_ang = −f₁/f₂ = ${(-f1 / f2).toFixed(2)}×.`;
+      note = `Afocal ${f2 < 0 ? 'Galilean' : 'Keplerian'} telescope (d₁₂ ≈ f₁ + f₂ = ${(f1 + f2).toFixed(1)} cm): parallel light in → parallel light out; angular magnification M_ang = β/α = −f₁/f₂ = ${mAngStr} (${mAng < 0 ? 'inverted' : 'upright'}).`;
+    } else if (isTelescope2) {
+      note = `Near-afocal ${f2 < 0 ? 'Galilean' : 'Keplerian'} telescope (d₁₂ = ${d12.toFixed(1)} cm vs f₁ + f₂ = ${(f1 + f2).toFixed(1)} cm): angular magnification M_ang = β/α = −f₁/f₂ = ${mAngStr} (${mAng < 0 ? 'inverted' : 'upright'}).`;
+    } else if (lensCount === 3 && (incomingPreset === 'terrestrial' || !Number.isFinite(fEff))) {
+      const mAng3 = Number.isFinite(sys.abcdD) ? sys.abcdD : f1 / f3;
+      const mAng3Str = `${mAng3 > 0 ? '+' : ''}${mAng3.toFixed(1)}×`;
+      note = `Terrestrial erecting telescope (3 lenses): L₁ forms inverted real I₁, erecting lens L₂ flips it upright (I₂), and eyepiece L₃ magnifies the upright image (afocal M_ang = ${mAng3Str}).`;
     } else if (hasVirtualObj2) {
       note = `I₁ forms behind Lens 2, creating a virtual object (u₂ = ${s2.u.toFixed(2)} cm < 0) for L₂ before forming the final image.`;
     } else if (finalStep.isAtInfinity) {
@@ -1329,42 +1615,55 @@ export default {
       ? 'At ∞'
       : `${isFinalReal ? 'Real' : 'Virtual'} · ${finalMIsNeg ? 'Inv' : 'Upr'}`;
 
+    const hudMetrics = [
+      {
+        label: 'v₁',
+        value: fmtCm(s1.v, 2, true),
+        tone: s1.isAtInfinity ? 'amber' : s1.isReal ? 'emerald' : 'accent',
+      },
+      {
+        label: 'u₂',
+        value: fmtCm(s2.u, 2, true),
+        tone: hasVirtualObj2 ? 'amber' : '',
+      },
+      {
+        label: 'v_final',
+        value: fmtCm(finalStep.v, 2, true),
+        tone: finalStep.isAtInfinity ? 'amber' : isFinalReal ? 'amber' : 'accent',
+      },
+      {
+        label: 'M_total',
+        value: Number.isFinite(mTotal) ? `${mTotal > 0 ? '+' : ''}${mTotal.toFixed(2)}×` : '∞',
+        tone: !Number.isFinite(mTotal) ? 'amber' : Math.abs(mTotal) > 1 ? 'emerald' : '',
+      },
+      {
+        label: 'f_eff',
+        value: Number.isFinite(fEff) ? fmtCm(fEff, 2, true) : '∞ (afocal)',
+        tone: !Number.isFinite(fEff) ? 'emerald' : 'accent',
+      },
+    ];
+
+    if (isTelescope2) {
+      hudMetrics.push({
+        label: 'M_ang = −f₁/f₂',
+        value: `${mAngStr} (${mAng < 0 ? 'Inv' : 'Upr'})`,
+        tone: 'emerald',
+      });
+    }
+
+    hudMetrics.push({
+      label: 'Final Image',
+      value: finalImgText,
+      tone: finalStep.isAtInfinity ? 'amber' : isFinalReal ? 'emerald' : 'accent',
+    });
+
     state.ui.setHUD({
       formulaLatex,
-      formulaText: `1/fᵢ = 1/uᵢ + 1/vᵢ,   M_tot = M₁·M₂${lensCount === 3 ? '·M₃' : ''}`,
+      formulaText: isTelescope2
+        ? '1/fᵢ = 1/uᵢ + 1/vᵢ,   M_ang = β/α = −f₁/f₂'
+        : `1/fᵢ = 1/uᵢ + 1/vᵢ,   M_tot = M₁·M₂${lensCount === 3 ? '·M₃' : ''}`,
       badge,
-      metrics: [
-        {
-          label: 'v₁',
-          value: fmtCm(s1.v, 2, true),
-          tone: s1.isAtInfinity ? 'amber' : s1.isReal ? 'emerald' : 'accent',
-        },
-        {
-          label: 'u₂',
-          value: fmtCm(s2.u, 2, true),
-          tone: hasVirtualObj2 ? 'amber' : '',
-        },
-        {
-          label: 'v_final',
-          value: fmtCm(finalStep.v, 2, true),
-          tone: finalStep.isAtInfinity ? 'amber' : isFinalReal ? 'amber' : 'accent',
-        },
-        {
-          label: 'M_total',
-          value: Number.isFinite(mTotal) ? `${mTotal > 0 ? '+' : ''}${mTotal.toFixed(2)}×` : '∞',
-          tone: !Number.isFinite(mTotal) ? 'amber' : Math.abs(mTotal) > 1 ? 'emerald' : '',
-        },
-        {
-          label: 'f_eff',
-          value: Number.isFinite(fEff) ? fmtCm(fEff, 2, true) : '∞ (afocal)',
-          tone: !Number.isFinite(fEff) ? 'emerald' : 'accent',
-        },
-        {
-          label: 'Final Image',
-          value: finalImgText,
-          tone: finalStep.isAtInfinity ? 'amber' : isFinalReal ? 'emerald' : 'accent',
-        },
-      ],
+      metrics: hudMetrics,
       note,
     });
 

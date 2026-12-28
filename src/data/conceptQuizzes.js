@@ -1,6 +1,6 @@
 /**
  * 4 concise, simulator-verifiable True/False concept-check questions
- * for each of the 12 optical bench experiments (48 questions total).
+ * for each of the 24 optical bench experiments (96 questions total).
  *
  * Locales:
  * - en: English (HKDSE / A-Level / IB Physics)
@@ -1355,6 +1355,456 @@ export const CONCEPT_QUIZZES = {
         en: 'A π phase reversal occurs only for n_low → n_high reflection. Reflecting off a lower-index medium (n_high → n_low) produces 0 phase shift, like a wave hitting a free end.',
         'zh-Hant': '只有 n_low → n_high 反射才會產生 π 相位反轉；射向較低折射率介質（n_high → n_low）反射時相位差為 0，如同繩波遇自由端。',
         'zh-Hans': '只有 n_low → n_high 反射才会产生 π 相位反转；射向较低折射率介质（n_high → n_low）反射时相位差为 0，如同绳波遇自由端。',
+      },
+    },
+  ],
+
+  curvedMirrors: [
+    {
+      answer: false,
+      q: {
+        en: 'A spherical concave mirror focuses all parallel rays—including outer marginal rays far from the optical axis—to a single exact focal point F.',
+        'zh-Hant': '球面凹面鏡能將所有平行光線（包括遠離主光軸的外側邊緣光線）精準匯聚至同一個焦點 F。',
+        'zh-Hans': '球面凹面镜能将所有平行光线（包括远离主光轴的外侧边缘光线）精准汇聚至同一个焦点 F。',
+      },
+      verify: {
+        en: 'Try: Select Concave (f > 0) + Spherical (Aberration), turn ON Show Wide Parallel Aberration Beam, and check Aberration Δf.',
+        'zh-Hant': '試試：選擇「凹面鏡 (f > 0)」與「球面（有像差）」，開啟「顯示寬平行光像差光束」並查看「像差 Δf」。',
+        'zh-Hans': '试试：选择“凹面镜 (f > 0)”与“球面（有像差）”，开启“显示宽平行光像差光束”并查看“像差 Δf”。',
+      },
+      explain: {
+        en: 'Outer marginal rays on a spherical mirror cross the axis closer to the mirror than F (spherical aberration, Δf > 0). Only a parabolic mirror focuses every parallel ray to a single exact point F.',
+        'zh-Hant': '球面鏡外側邊緣光線會在比 F 更靠近鏡面處交於主軸（球面像差，Δf > 0）；唯有拋物面鏡才能將所有平行光線精準聚於一點 F。',
+        'zh-Hans': '球面镜外侧边缘光线会在比 F 更靠近镜面处交于主轴（球面像差，Δf > 0）；唯有抛物面镜才能将所有平行光线精准聚于一点 F。',
+      },
+    },
+    {
+      answer: true,
+      q: {
+        en: 'Placing an object closer than one focal length (u < f) in front of a concave mirror produces an upright, magnified virtual image behind the mirror.',
+        'zh-Hant': '將物體置於凹面鏡一倍焦距以內（u < f）時，會在鏡後形成正立、放大的虛像。',
+        'zh-Hans': '将物体置于凹面镜一倍焦距以内（u < f）时，会在镜后形成正立、放大的虚像。',
+      },
+      verify: {
+        en: 'Try: Choose Concave (f > 0), set |f| = 4.5 cm and Object distance u = 2.5 cm, then check v, M, and Image Type.',
+        'zh-Hant': '試試：選「凹面鏡 (f > 0)」，設 |f| = 4.5 cm 及「物距 u」= 2.5 cm，查看 v、M 與「像的性質」。',
+        'zh-Hans': '试试：选“凹面镜 (f > 0)”，设 |f| = 4.5 cm 及“物距 u”= 2.5 cm，查看 v、M 与“像的性质”。',
+      },
+      explain: {
+        en: 'With u < f, reflected rays diverge on the front side and extend backward to a magnified upright virtual image behind the mirror (v < 0, M > +1)—the principle of makeup and dentist mirrors.',
+        'zh-Hant': '當 u < f 時，反射光線發散，反向延長後在鏡後交會成正立放大虛像（v < 0、M > +1），即化妝鏡與牙醫鏡原理。',
+        'zh-Hans': '当 u < f 时，反射光线发散，反向延长后在镜后交汇成正立放大虚像（v < 0、M > +1），即化妆镜与牙科口镜原理。',
+      },
+    },
+    {
+      answer: true,
+      q: {
+        en: 'For any real object in front of a convex mirror (f < 0), the image is always virtual, upright, and diminished.',
+        'zh-Hant': '對於凸面鏡（f < 0）前方的任何實物，其成像永遠都是正立、縮小的虛像。',
+        'zh-Hans': '对于凸面镜（f < 0）前方的任何实物，其成像永远都是正立、缩小的虚像。',
+      },
+      verify: {
+        en: 'Try: Switch Mirror Type to Convex (f < 0) and sweep Object distance u across 1.0–22.0 cm while checking Image Type and M.',
+        'zh-Hant': '試試：將「鏡面類型」切換至「凸面鏡 (f < 0)」，在 1.0–22.0 cm 掃動「物距 u」，留意「像的性質」與 M。',
+        'zh-Hans': '试试：将“镜面类型”切换至“凸面镜 (f < 0)”，在 1.0–22.0 cm 拖动“物距 u”，观察“像的性质”与 M。',
+      },
+      explain: {
+        en: 'Because f < 0 and u > 0, 1/v = 1/f − 1/u is strictly negative and |v| < |f|, trapping a diminished upright virtual image behind the mirror for a wide field of view.',
+        'zh-Hant': '因 f < 0 且 u > 0，故 1/v = 1/f − 1/u 恆為負且 |v| < |f|，永遠在鏡後形成正立縮小虛像並提供廣闊視野。',
+        'zh-Hans': '因 f < 0 且 u > 0，故 1/v = 1/f − 1/u 恒为负且 |v| < |f|，永远在镜后形成正立缩小虚像并提供广阔视野。',
+      },
+    },
+    {
+      answer: false,
+      q: {
+        en: 'A concave mirror with radius of curvature R = 10.0 cm has focal length f = 20.0 cm and forms a same-size real image at u = 40.0 cm.',
+        'zh-Hant': '曲率半徑為 R = 10.0 cm 的凹面鏡焦距為 f = 20.0 cm，並於 u = 40.0 cm 處成等大實像。',
+        'zh-Hans': '曲率半径为 R = 10.0 cm 的凹面镜焦距为 f = 20.0 cm，并在 u = 40.0 cm 处成等大实像。',
+      },
+      verify: {
+        en: 'Try: Select Concave (f > 0), set |f| = 5.0 cm, read R = 2f = 10.0 cm, and check M at u = 10.0 cm.',
+        'zh-Hant': '試試：選擇「凹面鏡 (f > 0)」，設 |f| = 5.0 cm，讀取 R = 2f = 10.0 cm，再檢查 u = 10.0 cm 的放大率 M。',
+        'zh-Hans': '试试：选择“凹面镜 (f > 0)”，设 |f| = 5.0 cm，读取 R = 2f = 10.0 cm，再检查 u = 10.0 cm 时的放大率 M。',
+      },
+      explain: {
+        en: 'Focal length is HALF the radius of curvature (f = R / 2 = 5.0 cm, not 2R), so the same-size real image forms at C where u = R = 2f = 10.0 cm.',
+        'zh-Hant': '焦距等於曲率半徑的一半（f = R / 2 = 5.0 cm，而非 2R），因此等大實像形成於曲率中心 C（u = R = 2f = 10.0 cm）。',
+        'zh-Hans': '焦距等于曲率半径的一半（f = R / 2 = 5.0 cm，而非 2R），因此等大实像形成于曲率中心 C（u = R = 2f = 10.0 cm）。',
+      },
+    },
+  ],
+
+  tirPrisms: [
+    {
+      answer: true,
+      q: {
+        en: 'A 45°–90°–45° glass prism in air must have refractive index n_g ≥ √2 ≈ 1.414 to reflect a normally entering beam by total internal reflection.',
+        'zh-Hant': '置於空氣中的 45°–90°–45° 玻璃稜鏡，其折射率必須滿足 n_g ≥ √2 ≈ 1.414，才能令垂直入射的光束發生全內反射。',
+        'zh-Hans': '置于空气中的 45°–90°–45° 玻璃棱镜，其折射率必须满足 n_g ≥ √2 ≈ 1.414，才能使垂直入射的光束发生全内反射。',
+      },
+      verify: {
+        en: 'Try: In 90° Periscope mode, drag Prism Index n_g down past 1.41 and watch Critical θc and Reflectance.',
+        'zh-Hant': '試試：在「90° 潛望鏡」模式中，將「稜鏡折射率 n_g」往下調過 1.41，觀察「臨界角 θc」與「反射率」。',
+        'zh-Hans': '试试：在“90° 潜望镜”模式下，将“棱镜折射率 n_g”向下调过 1.41，观察“临界角 θc”与“反射率”。',
+      },
+      explain: {
+        en: 'For TIR at 45° internal incidence, θc ≤ 45° requires sin 45° ≥ 1 / n_g, giving n_g ≥ 1 / sin 45° = √2 ≈ 1.414. Crown glass (n ≈ 1.52) passes easily with θc ≈ 41.1°.',
+        'zh-Hant': '在 45° 內部入射角發生全內反射須滿足 θc ≤ 45°，即 n_g ≥ 1 / sin 45° = √2 ≈ 1.414；冕牌玻璃（n ≈ 1.52，θc ≈ 41.1°）輕鬆達標。',
+        'zh-Hans': '在 45° 内部入射角发生全内反射须满足 θc ≤ 45°，即 n_g ≥ 1 / sin 45° = √2 ≈ 1.414；冕牌玻璃（n ≈ 1.52，θc ≈ 41.1°）轻松达标。',
+      },
+    },
+    {
+      answer: false,
+      q: {
+        en: 'Tilting an incoming laser beam by 20° causes a 90° corner retroreflector to send the return beam off at 40° away from the incoming direction.',
+        'zh-Hant': '將入射雷射光束傾斜 20° 時，90° 角反射器會把折返光束偏離來光方向 40°。',
+        'zh-Hans': '将入射激光光束倾斜 20° 时，90° 角反射器会把折返光束偏离来光方向 40°。',
+      },
+      verify: {
+        en: 'Try: Select Retroreflector, set Beam Tilt Angle to ±20°, and read Return Dev.',
+        'zh-Hant': '試試：選擇「角反射器」，將「光束傾角」調至 ±20°，查看「回返偏角」。',
+        'zh-Hans': '试试：选择“角反射器”，将“光束倾角”调至 ±20°，查看“回返偏角”。',
+      },
+      explain: {
+        en: 'Two perpendicular reflecting faces always satisfy θ₁ + θ₂ = 90°, turning the beam through a fixed 180° (Return Dev = 0.0°) regardless of tilt angle.',
+        'zh-Hant': '兩塊互相垂直的反射面恆滿足 θ₁ + θ₂ = 90°，不論入射傾角為何皆固定轉向 180°（回返偏角恆為 0.0°）。',
+        'zh-Hans': '两块互相垂直的反射面恒满足 θ₁ + θ₂ = 90°，无论入射倾角为何均固定转向 180°（回返偏角恒为 0.0°）。',
+      },
+    },
+    {
+      answer: true,
+      q: {
+        en: 'Unlike a thick back-silvered glass mirror, a 45° TIR prism gives 100% reflection at its hypotenuse without producing offset ghost images.',
+        'zh-Hant': '與厚背銀玻璃平面鏡不同，45° 全內反射稜鏡在斜面可達 100% 反射，且不會產生錯位的重影（鬼影）。',
+        'zh-Hans': '与厚背银玻璃平面镜不同，45° 全内反射棱镜在斜面可达 100% 反射，且不会产生错位的重影（鬼影）。',
+      },
+      verify: {
+        en: 'Try: Switch Optical Configuration to Ghost vs TIR and compare the spots on the left (mirror) and right (prism) screens.',
+        'zh-Hant': '試試：將「光學配置」切換至「重影鏡 vs TIR」，比較左側（平面鏡）與右側（稜鏡）屏幕上的光點。',
+        'zh-Hans': '试试：将“光学配置”切换至“重影镜 vs TIR”，对比左侧（平面镜）与右侧（棱镜）屏幕上的光点。',
+      },
+      explain: {
+        en: 'A thick silvered mirror reflects ~4% off its front glass face plus multiple internal ghosts alongside the ~90% silver bounce, whereas TIR at the prism hypotenuse yields a single lossless reflected beam.',
+        'zh-Hant': '厚背銀鏡除了背面約 90% 主反射外，前玻璃面亦會先反射約 4% 並形成多重重影；全內反射稜鏡則在斜面產生單一無損耗反射束。',
+        'zh-Hans': '厚背银镜除了背面约 90% 主反射外，前玻璃面也会先反射约 4% 并形成多重重影；全内反射棱镜则在斜面产生单一无损耗反射束。',
+      },
+    },
+    {
+      answer: false,
+      q: {
+        en: 'In a 180° Porro prism used in binoculars, light enters through a short leg and undergoes only one internal reflection.',
+        'zh-Hant': '雙筒望遠鏡所使用的 180° 保羅稜鏡，光線是從短直角邊進入並只經歷一次內反射。',
+        'zh-Hans': '双筒望远镜所使用的 180° 保罗棱镜，光线是从短直角边进入并只经历一次内反射。',
+      },
+      verify: {
+        en: 'Try: Select 180° Porro and trace which face the beam enters and how many 45° TIR bounces occur inside.',
+        'zh-Hant': '試試：選擇「180° 保羅稜鏡」，觀察光束由哪個面垂直射入以及在稜鏡內部經歷幾次 45° 全內反射。',
+        'zh-Hans': '试试：选择“180° 保罗棱镜”，观察光束从哪个面垂直射入以及在棱镜内部经历几次 45° 全内反射。',
+      },
+      explain: {
+        en: 'In a 180° Porro prism, light enters normally through the HYPOTENUSE and reflects TWICE by TIR off the two perpendicular short legs (90° + 90° = 180°).',
+        'zh-Hant': '在 180° 保羅稜鏡中，光線是垂直射入「斜面」，再在兩條互相垂直的直角邊連續發生兩次 45° 全內反射（90° + 90° = 180°）。',
+        'zh-Hans': '在 180° 保罗棱镜中，光线是垂直射入“斜面”，再在两条互相垂直的直角边连续发生两次 45° 全内反射（90° + 90° = 180°）。',
+      },
+    },
+  ],
+
+  brewsterGlare: [
+    {
+      answer: true,
+      q: {
+        en: 'At Brewster’s angle (tan θ_B = n₂ / n₁), the reflected ray and the refracted ray meet at exactly 90° and vertical p-polarised reflection drops to 0%.',
+        'zh-Hant': '當入射角等於布魯斯特角（tan θ_B = n₂ / n₁）時，反射光與折射光恰好互相垂直（90°），且 p 偏振反射率降至 0%。',
+        'zh-Hans': '当入射角等于布鲁斯特角（tan θ_B = n₂ / n₁）时，反射光与折射光恰好相互垂直（90°），且 p 偏振反射率降至 0%。',
+      },
+      verify: {
+        en: 'Try: Set Surface Index n₂ = 1.33 and Incident Sunlight Angle θ₁ = 53°, then check R_p (Vert) and the angle between reflected and refracted rays.',
+        'zh-Hant': '試試：設「反射面折射率 n₂」= 1.33 及「入射陽光角 θ₁」= 53°，查看 R_p（鉛直）與反射／折射光夾角。',
+        'zh-Hans': '试试：设“反射面折射率 n₂”= 1.33 及“入射阳光角 θ₁”= 53°，查看 R_p（竖直）与反射／折射光夹角。',
+      },
+      explain: {
+        en: 'When θ_B + θ₂ = 90°, tan(θ_B + θ₂) → ∞ so Fresnel reflectance R_p = 0; oscillating p-dipoles cannot radiate along the reflected ray direction.',
+        'zh-Hant': '當 θ_B + θ₂ = 90° 時，tan(θ_B + θ₂) → ∞ 令菲涅爾反射率 R_p = 0，因 p 偶極子無法沿反射方向輻射橫波。',
+        'zh-Hans': '当 θ_B + θ₂ = 90° 时，tan(θ_B + θ₂) → ∞ 使菲涅耳反射率 R_p = 0，因 p 偶极子无法沿反射方向辐射横波。',
+      },
+    },
+    {
+      answer: false,
+      q: {
+        en: 'To block reflected glare off a flat horizontal lake or road, Polaroid sunglasses must have a horizontal transmission axis (φ = 90°).',
+        'zh-Hant': '要阻隔平坦水平湖面或路面的反射眩光，偏振太陽眼鏡必須採用水平透振軸（φ = 90°）。',
+        'zh-Hans': '要阻隔平坦水平湖面或路面的反射眩光，偏振太阳镜必须采用水平透振轴（φ = 90°）。',
+      },
+      verify: {
+        en: 'Try: Turn ON Wear Polaroid Sunglasses at θ₁ = 53° and compare Glare Passed at φ = 0° (Vertical) versus φ = 90° (Horizontal).',
+        'zh-Hant': '試試：在 θ₁ = 53° 下開啟「配戴偏振太陽眼鏡」，比較 φ = 0°（鉛直）與 φ = 90°（水平）時的「透過眩光」。',
+        'zh-Hans': '试试：在 θ₁ = 53° 下开启“佩戴偏振太阳镜”，比较 φ = 0°（竖直）与 φ = 90°（水平）时的“透过眩光”。',
+      },
+      explain: {
+        en: 'Glare reflected from horizontal surfaces is predominantly horizontally polarised (s-polarised), so sunglasses require a VERTICAL transmission axis (φ = 0°) to absorb it.',
+        'zh-Hant': '水平表面反射的眩光主要為水平偏振（s 偏振），故太陽眼鏡必須使用「鉛直（垂直）透振軸」（φ = 0°）才能加以阻隔。',
+        'zh-Hans': '水平表面反射的眩光主要为水平偏振（s 偏振），故太阳镜必须使用“竖直透振轴”（φ = 0°）才能加以阻隔。',
+      },
+    },
+    {
+      answer: false,
+      q: {
+        en: 'At Brewster’s angle, both the reflected ray and the refracted ray are 100% linearly polarised.',
+        'zh-Hant': '在布魯斯特角下，反射光線與折射光線兩者皆為 100% 線偏振光。',
+        'zh-Hans': '在布鲁斯特角下，反射光线与折射光线两者皆为 100% 线偏振光。',
+      },
+      verify: {
+        en: 'Try: Set n₂ = 1.33 and θ₁ = 53° and check R_s (Horiz) (~8%): since ~92% of horizontal s-light still refracts alongside 100% of p-light, the refracted beam is only partially polarised.',
+        'zh-Hant': '試試：設 n₂ = 1.33 與 θ₁ = 53° 並查看 R_s（水平，約 8%）：由於仍有約 92% 水平 s 光隨 100% p 光折射進入水中，折射光只是部分偏振。',
+        'zh-Hans': '试试：设 n₂ = 1.33 与 θ₁ = 53° 并查看 R_s（水平，约 8%）：由于仍有约 92% 水平 s 光随 100% p 光折射进入水中，折射光只是部分偏振。',
+      },
+      explain: {
+        en: 'Only the reflected ray is 100% polarised (pure horizontal s). The refracted ray carries all p-light plus most of the s-light, so it is always only partially polarised.',
+        'zh-Hant': '只有反射光是 100% 線偏振（純水平 s 偏振）；折射光同時帶有全部 p 光與絕大部分 s 光，因此始終只是部分偏振光。',
+        'zh-Hans': '只有反射光是 100% 线偏振（纯水平 s 偏振）；折射光同时带有全部 p 光与绝大部分 s 光，因此始终只是部分偏振光。',
+      },
+    },
+    {
+      answer: true,
+      q: {
+        en: 'Increasing the reflecting surface refractive index n₂ (from water 1.33 to glass 1.52) shifts Brewster’s angle θ_B to a larger angle.',
+        'zh-Hant': '提高反射面的折射率 n₂（由水 1.33 增至玻璃 1.52），會令布魯斯特角 θ_B 移向較大角度。',
+        'zh-Hans': '提高反射面的折射率 n₂（从水 1.33 增至玻璃 1.52），会使布鲁斯特角 θ_B 移向较大角度。',
+      },
+      verify: {
+        en: 'Try: Raise Surface Index n₂ from 1.33 to 1.52 (and 2.42) and watch Brewster θ_B and the R_p dip on the R_s & R_p vs θ₁ graph.',
+        'zh-Hant': '試試：將「反射面折射率 n₂」由 1.33 調高至 1.52（及 2.42），留意「布魯斯特角 θ_B」與圖表上 R_p 谷底的右移。',
+        'zh-Hans': '试试：将“反射面折射率 n₂”从 1.33 调高至 1.52（及 2.42），留意“布鲁斯特角 θ_B”与图像上 R_p 谷底的右移。',
+      },
+      explain: {
+        en: 'Because θ_B = arctan(n₂ / n₁) increases monotonically with n₂, water gives 53.1°, crown glass gives 56.7°, and diamond (2.42) reaches 67.5°.',
+        'zh-Hant': '由於 θ_B = arctan(n₂ / n₁) 隨 n₂ 單調遞增，水為 53.1°、冕牌玻璃為 56.7°、鑽石（2.42）更達 67.5°。',
+        'zh-Hans': '由于 θ_B = arctan(n₂ / n₁) 随 n₂ 单调递增，水为 53.1°、冕牌玻璃为 56.7°、钻石（2.42）更达 67.5°。',
+      },
+    },
+  ],
+
+  rayleighResolution: [
+    {
+      answer: false,
+      q: {
+        en: 'Making a circular aperture diameter d smaller improves angular resolution by reducing the Rayleigh limit θ_R.',
+        'zh-Hant': '縮小圓形孔徑直徑 d 會減小瑞利極限角 θ_R，從而提高光學解像度。',
+        'zh-Hans': '缩小圆形孔径直径 d 会减小瑞利极限角 θ_R，从而提高光学分辨率。',
+      },
+      verify: {
+        en: 'Try: Hold θ = 0.28 mrad and λ = 550 nm, then compare Rayleigh θ_R and Status at d = 1.0 mm versus d = 4.0 mm.',
+        'zh-Hant': '試試：固定 θ = 0.28 mrad 與 λ = 550 nm，比較 d = 1.0 mm 與 d = 4.0 mm 時的「瑞利角 θ_R」與「狀態」。',
+        'zh-Hans': '试试：固定 θ = 0.28 mrad 与 λ = 550 nm，比较 d = 1.0 mm 与 d = 4.0 mm 时的“瑞利角 θ_R”与“状态”。',
+      },
+      explain: {
+        en: 'Because θ_R = 1.22 λ / d is inversely proportional to d, a SMALLER aperture increases diffraction and worsens resolution; a LARGER aperture shrinks θ_R and resolves closer sources.',
+        'zh-Hant': '由於 θ_R = 1.22 λ / d 與孔徑 d 成反比，縮小孔徑會加劇繞射、令解像力變差；增大孔徑才會縮小 θ_R 並分辨更近的光源。',
+        'zh-Hans': '由于 θ_R = 1.22 λ / d 与孔径 d 成反比，缩小孔径会加剧衍射、使分辨率变差；增大孔径才会缩小 θ_R 并分辨更近的光源。',
+      },
+    },
+    {
+      answer: true,
+      q: {
+        en: 'At the exact Rayleigh criterion (θ = θ_R = 1.22 λ / d), the central maximum of one Airy disk falls on the first dark ring of the other, leaving an ~26.5% central dip.',
+        'zh-Hant': '在精準瑞利判據處（θ = θ_R = 1.22 λ / d），一個艾里斑的中央極大剛好落在另一個的第一暗環上，中央出現約 26.5% 的光強凹陷。',
+        'zh-Hans': '在精准瑞利判据处（θ = θ_R = 1.22 λ / d），一个艾里斑的中央极大刚好落在另一个的第一暗环上，中央出现约 26.5% 的光强凹陷。',
+      },
+      verify: {
+        en: 'Try: Set d = 2.0 mm, λ = 550 nm, and θ = 0.34 mrad (Ratio θ / θ_R ≈ 1.00×), then read Central Dip and inspect Intensity I(α).',
+        'zh-Hant': '試試：設 d = 2.0 mm、λ = 550 nm 及 θ = 0.34 mrad（比值 θ / θ_R ≈ 1.00×），讀取「中央凹陷」並觀察「光強 I(α)」圖表。',
+        'zh-Hans': '试试：设 d = 2.0 mm、λ = 550 nm 及 θ = 0.34 mrad（比值 θ / θ_R ≈ 1.00×），读取“中央凹陷”并观察“光强 I(α)”图像。',
+      },
+      explain: {
+        en: 'Adding two incoherent Airy patterns spaced by θ_R produces a clear ~26.5% intensity valley at the midpoint (I_center ≈ 73.5% of peak), marking the threshold of just-resolved vision.',
+        'zh-Hant': '兩個不相干艾里斑相距 θ_R 疊加時，正中央會形成約 26.5% 的清晰凹谷（I_center 約為峰值的 73.5%），即剛好可分辨的界線。',
+        'zh-Hans': '两个不相干艾里斑相距 θ_R 叠加时，正中央会形成约 26.5% 的清晰凹谷（I_center 约为峰值的 73.5%），即刚好可分辨的界线。',
+      },
+    },
+    {
+      answer: false,
+      q: {
+        en: 'Observing binary stars in red light (680 nm) instead of blue light (440 nm) through the same aperture gives sharper angular resolution.',
+        'zh-Hant': '透過同一孔徑觀測雙星時，使用紅光（680 nm）比使用藍光（440 nm）能獲得更銳利的角解像度。',
+        'zh-Hans': '透过同一孔径观测双星时，使用红光（680 nm）比使用蓝光（440 nm）能获得更锐利的角分辨率。',
+      },
+      verify: {
+        en: 'Try: Set d = 2.5 mm and θ = 0.25 mrad, then sweep Wavelength λ from 440 nm up to 680 nm while watching Status.',
+        'zh-Hant': '試試：設 d = 2.5 mm 與 θ = 0.25 mrad，把「波長 λ」由 440 nm 調高至 680 nm，觀察「狀態」變化。',
+        'zh-Hans': '试试：设 d = 2.5 mm 与 θ = 0.25 mrad，将“波长 λ”从 440 nm 调高至 680 nm，观察“状态”变化。',
+      },
+      explain: {
+        en: 'Since θ_R = 1.22 λ / d scales directly with λ, shorter-wavelength blue light forms tighter Airy disks and resolves closer stars than longer-wavelength red light.',
+        'zh-Hant': '因 θ_R = 1.22 λ / d 與波長 λ 成正比，波長較短的藍光繞射較弱、艾里斑較小，解像度優於長波長紅光。',
+        'zh-Hans': '因 θ_R = 1.22 λ / d 与波长 λ 成正比，波长较短的蓝光衍射较弱、艾里斑较小，分辨率优于长波长红光。',
+      },
+    },
+    {
+      answer: true,
+      q: {
+        en: 'Two distant car headlights separated by s can be resolved as two distinct lamps only once the car approaches within L_max = s d / (1.22 λ).',
+        'zh-Hant': '相距 s 的兩盞遠方汽車頭燈，唯有當汽車駛近至距離小於 L_max = s d / (1.22 λ) 時，才能被分辨為兩盞獨立車燈。',
+        'zh-Hans': '相距 s 的两盏远方汽车头灯，唯有当汽车驶近至距离小于 L_max = s d / (1.22 λ) 时，才能被分辨为两盏独立车灯。',
+      },
+      verify: {
+        en: 'Try: Choose Car Headlights and increase Source Angular Separation θ (shorter distance L) from 0.20 mrad past θ_R.',
+        'zh-Hant': '試試：選擇「汽車頭燈」，將「光源角距 θ」（代表距離 L 縮短）由 0.20 mrad 調大至超過 θ_R。',
+        'zh-Hans': '试试：选择“汽车头灯”，将“光源角距 θ”（代表距离 L 缩短）从 0.20 mrad 调大至超过 θ_R。',
+      },
+      explain: {
+        en: 'The headlights subtend angle θ ≈ s / L. Resolving them requires s / L ≥ 1.22 λ / d, which rearranges to L ≤ s d / (1.22 λ).',
+        'zh-Hant': '車燈張角為 θ ≈ s / L，須滿足 s / L ≥ 1.22 λ / d 方可分辨，移項即得 L ≤ s d / (1.22 λ)。',
+        'zh-Hans': '车灯张角为 θ ≈ s / L，须满足 s / L ≥ 1.22 λ / d 方可分辨，移项即得 L ≤ s d / (1.22 λ)。',
+      },
+    },
+  ],
+
+  colourScattering: [
+    {
+      answer: false,
+      q: {
+        en: 'Air molecules scatter red light (650 nm) more strongly than blue light (450 nm) according to Rayleigh’s law.',
+        'zh-Hant': '根據瑞利散射定律，空氣分子對紅光（650 nm）的散射強度大於藍光（450 nm）。',
+        'zh-Hans': '根据瑞利散射定律，空气分子对红光（650 nm）的散射强度大于蓝光（450 nm）。',
+      },
+      verify: {
+        en: 'Try: In Rayleigh Sky & Sunset mode, inspect the Blue / Red Scat. readout and the Rayleigh vs λ graph.',
+        'zh-Hant': '試試：在「瑞利藍天與日落」模式下，查看「藍／紅散射比」讀數與「瑞利散射對 λ」圖表。',
+        'zh-Hans': '试试：在“瑞利蓝天与日落”模式下，查看“蓝／红散射比”读数与“瑞利散射对 λ”图像。',
+      },
+      explain: {
+        en: 'Rayleigh scattering obeys I ∝ 1 / λ⁴, so shorter-wavelength blue light (450 nm) scatters (650/450)⁴ ≈ 4.35× more strongly than red light (650 nm), making the daytime sky blue.',
+        'zh-Hant': '瑞利散射遵從 I ∝ 1 / λ⁴，故短波長藍光（450 nm）的散射強度約為紅光（650 nm）的 (650/450)⁴ ≈ 4.35 倍，這正是藍天的成因。',
+        'zh-Hans': '瑞利散射遵循 I ∝ 1 / λ⁴，故短波长蓝光（450 nm）的散射强度约为红光（650 nm）的 (650/450)⁴ ≈ 4.35 倍，这正是蓝天的成因。',
+      },
+    },
+    {
+      answer: true,
+      q: {
+        en: 'At sunset, sunlight passes through a much longer atmospheric path so blue light is heavily scattered away, leaving predominantly red and orange light in the direct beam.',
+        'zh-Hant': '日落時太陽光須穿越長得多的大氣光程，藍光沿途大部分被散射掉，使直射入眼的光以紅橙色為主。',
+        'zh-Hans': '日落时太阳光须穿越长得多的大气光程，蓝光沿途大部分被散射掉，使直射入眼的光以红橙色为主。',
+      },
+      verify: {
+        en: 'Try: Slide Atmospheric Path (Noon→Sunset) from 1.0 AM to 9.0 AM and compare T (450 nm Blue) against T (650 nm Red).',
+        'zh-Hant': '試試：將「大氣光程（正午→日落）」由 1.0 AM 拉高至 9.0 AM，對比 T（450 nm 藍光）與 T（650 nm 紅光）。',
+        'zh-Hans': '试试：将“大气光程（正午→日落）”从 1.0 AM 拉高至 9.0 AM，对比 T（450 nm 蓝光）与 T（650 nm 红光）。',
+      },
+      explain: {
+        en: 'Exponential Beer–Lambert attenuation T(λ) = exp(−τ(λ) L) strips away short blue wavelengths far faster than red as path depth L grows, turning the horizon Sun fiery red.',
+        'zh-Hant': '比爾—朗伯指數衰減 T(λ) = exp(−τ(λ) L) 隨光程 L 增加使短波藍光遠快於紅光衰減，令地平線太陽呈現赤紅。',
+        'zh-Hans': '比尔—朗伯指数衰减 T(λ) = exp(−τ(λ) L) 随光程 L 增大使短波蓝光远快于红光衰减，使地平线太阳呈现赤红。',
+      },
+    },
+    {
+      answer: true,
+      q: {
+        en: 'Under white light (R + G + B), viewing a red apple (reflects R only) through a cyan filter (passes G + B only) makes the apple appear black.',
+        'zh-Hant': '在白光（R + G + B）照射下，透過青色濾色片（只透過 G + B）觀看紅蘋果（只反射 R），紅蘋果會看起來呈黑色。',
+        'zh-Hans': '在白光（R + G + B）照射下，透过青色滤色片（只透过 G + B）观看红苹果（只反射 R），红苹果会看起来呈黑色。',
+      },
+      verify: {
+        en: 'Try: Switch to RGB & Filters with all three spotlights ON, choose 3D Object Colour: Red and Colour Filter: Cyan, and check Perceived.',
+        'zh-Hant': '試試：切至「RGB 與濾色片」並開啟三盞射燈，選「3D 物體顏色：紅」與「濾色片：青」，查看「視覺顏色」。',
+        'zh-Hans': '试试：切至“RGB 与滤色片”并开启三盏射灯，选“3D 物体颜色：红”与“滤色片：青”，查看“视觉颜色”。',
+      },
+      explain: {
+        en: 'Channel multiplication gives [1,1,1] ⊙ [1,0,0] ⊙ [0,1,1] = [0,0,0]: the apple reflects only red, which the cyan filter completely absorbs, leaving zero light (black).',
+        'zh-Hant': '逐通道相乘得 [1,1,1] ⊙ [1,0,0] ⊙ [0,1,1] = [0,0,0]：紅蘋果只反射紅光，而青色濾色片完全阻隔紅光，故無光抵眼（呈黑色）。',
+        'zh-Hans': '逐通道相乘得 [1,1,1] ⊙ [1,0,0] ⊙ [0,1,1] = [0,0,0]：红苹果只反射红光，而青色滤色片完全阻隔红光，故无光抵眼（呈黑色）。',
+      },
+    },
+    {
+      answer: false,
+      q: {
+        en: 'A yellow object illuminated purely by blue light (B) appears green because yellow and blue mix to make green.',
+        'zh-Hant': '僅以純藍光（B）照射黃色物體時，該物體會呈現綠色，因為黃加藍會混合出綠色。',
+        'zh-Hans': '仅用纯蓝光（B）照射黄色物体时，该物体会呈现绿色，因为黄加蓝会混合出绿色。',
+      },
+      verify: {
+        en: 'Try: In RGB & Filters mode, turn ON only Blue Spotlight (B) with 3D Object Colour: Yellow and Colour Filter: None, then read Perceived.',
+        'zh-Hant': '試試：在「RGB 與濾色片」模式下，只開啟「藍光射燈 (B)」，選「3D 物體顏色：黃」與「濾色片：無」，讀取「視覺顏色」。',
+        'zh-Hans': '试试：在“RGB 与滤色片”模式下，只开启“蓝光射灯 (B)”，选“3D 物体颜色：黄”与“滤色片：无”，读取“视觉颜色”。',
+      },
+      explain: {
+        en: 'A yellow object reflects only Red + Green ([1,1,0]) and absorbs Blue. Under pure blue light ([0,0,1]), [0,0,1] ⊙ [1,1,0] = [0,0,0]—it absorbs all arriving light and looks black!',
+        'zh-Hant': '黃色物體只反射紅光與綠光（[1,1,0]）並吸收藍光；在純藍光（[0,0,1]）下，[0,0,1] ⊙ [1,1,0] = [0,0,0]，藍光全被吸收而呈黑色！',
+        'zh-Hans': '黄色物体只反射红光与绿光（[1,1,0]）并吸收蓝光；在纯蓝光（[0,0,1]）下，[0,0,1] ⊙ [1,1,0] = [0,0,0]，蓝光全被吸收而呈黑色！',
+      },
+    },
+  ],
+
+  rippleTank: [
+    {
+      answer: false,
+      q: {
+        en: 'When plane water waves travel from deep water into shallow water in a ripple tank, their frequency f decreases along with their wave speed v.',
+        'zh-Hant': '水波槽中的平面水波由深水區進入淺水區時，頻率 f 會隨波速 v 一起減小。',
+        'zh-Hans': '水波槽中的平面水波由深水区进入浅水区时，频率 f 会随波速 v 一起减小。',
+      },
+      verify: {
+        en: 'Try: Select Refraction (Deep→Shallow), raise Refractive Ratio n = v₁/v₂ from 1.00 to 2.20, and watch Freq f, λ₁, and λ₂.',
+        'zh-Hant': '試試：選擇「折射（深→淺）」，把「折射波速比 n = v₁/v₂」由 1.00 調高至 2.20，觀察「頻率 f」、λ₁ 與 λ₂。',
+        'zh-Hans': '试试：选择“折射（深→浅）”，把“折射波速比 n = v₁/v₂”从 1.00 调高至 2.20，观察“频率 f”、λ₁ 与 λ₂。',
+      },
+      explain: {
+        en: 'Wave frequency f is set solely by the vibrating paddle and never changes across a boundary; only wave speed v and wavelength λ decrease proportionally (λ₂ = λ₁ / n).',
+        'zh-Hant': '波頻率 f 完全由振動起波器決定，跨過介面時絕不改變；只有波速 v 與波長 λ 按比例減小（λ₂ = λ₁ / n）。',
+        'zh-Hans': '波频率 f 完全由振动起波器决定，跨过界面时绝不改变；只有波速 v 与波长 λ 按比例减小（λ₂ = λ₁ / n）。',
+      },
+    },
+    {
+      answer: true,
+      q: {
+        en: 'Crossing obliquely from deep water into shallow water packs wavefronts closer together (λ₂ < λ₁) and bends the wave direction toward the normal (θ₂ < θ₁).',
+        'zh-Hant': '水波斜向由深水區進入淺水區時，波前排列變密（λ₂ < λ₁），且波傳播方向會偏向法線（θ₂ < θ₁）。',
+        'zh-Hans': '水波斜向由深水区进入浅水区时，波前排列变密（λ₂ < λ₁），且波传播方向会偏向法线（θ₂ < θ₁）。',
+      },
+      verify: {
+        en: 'Try: In Refraction (Deep→Shallow) mode with n = 1.80 and Boundary / Barrier Angle = 35°, toggle Freeze Wavefronts and compare λ₁, λ₂, θ₁, and θ₂.',
+        'zh-Hant': '試試：在「折射（深→淺）」模式設 n = 1.80 與「邊界／障礙角」= 35°，開啟「凍結波前」並比較 λ₁、λ₂、θ₁ 與 θ₂。',
+        'zh-Hans': '试试：在“折射（深→浅）”模式设 n = 1.80 与“边界／障碍角”= 35°，开启“冻结波前”并比较 λ₁、λ₂、θ₁ 与 θ₂。',
+      },
+      explain: {
+        en: 'Slower speed in shallow water shortens wavelength to λ₂ = λ₁ / n and pivots the wavefront so sin θ₂ = (sin θ₁) / n < sin θ₁, bending the ray toward the normal.',
+        'zh-Hant': '淺水波速減慢令波長縮短至 λ₂ = λ₁ / n 並使波前偏轉，滿足 sin θ₂ = (sin θ₁) / n < sin θ₁，即射線偏向法線。',
+        'zh-Hans': '浅水波速减慢使波长缩短至 λ₂ = λ₁ / n 并令波前偏转，满足 sin θ₂ = (sin θ₁) / n < sin θ₁，即射线偏向法线。',
+      },
+    },
+    {
+      answer: true,
+      q: {
+        en: 'In gap diffraction, narrowing the barrier gap width a toward the wavelength λ (or lowering frequency f) produces wider semicircular wave spreading.',
+        'zh-Hant': '在狹縫繞射中，將障礙狹縫寬度 a 收窄至接近波長 λ（或降低頻率 f），會產生更寬闊的半圓形波展開。',
+        'zh-Hans': '在狭缝衍射中，将障碍狭缝宽度 a 收窄至接近波长 λ（或降低频率 f），会产生更宽阔的半圆形波展开。',
+      },
+      verify: {
+        en: 'Try: Switch to Gap Diffraction, lower Barrier Gap Width a toward 1.0 cm (and test lower Wave Frequency f), and read Ratio a / λ and Spread ±θ.',
+        'zh-Hant': '試試：切換至「狹縫繞射」，將「障礙狹縫寬度 a」收窄至 1.0 cm（亦可降低「波頻率 f」），查看「縫寬波長比 a / λ」與「展開角 ±θ」。',
+        'zh-Hans': '试试：切换至“狭缝衍射”，将“障碍狭缝宽度 a”收窄至 1.0 cm（也可降低“波频率 f”），查看“缝宽波长比 a / λ”与“展开角 ±θ”。',
+      },
+      explain: {
+        en: 'Diffraction spreading strengthens as a / λ shrinks: either a narrower gap a or a longer wavelength λ (from lower frequency f = v / λ) yields wide Huygens circular wavelets.',
+        'zh-Hant': '繞射展開程度隨 a / λ 變小而增強：收窄縫寬 a 或降低頻率 f 以增大波長 λ，皆會令惠更斯圓形子波大幅展開。',
+        'zh-Hans': '衍射展开程度随 a / λ 变小而增强：收窄缝宽 a 或降低频率 f 以增大波长 λ，均会使惠更斯圆形子波大幅展开。',
+      },
+    },
+    {
+      answer: false,
+      q: {
+        en: 'After straight water waves reflect off a flat barrier in uniform deep water, their wavelength λ becomes shorter than the incident wavelength.',
+        'zh-Hant': '在均勻深水區中，平面水波遇平面障礙物反射後，反射波的波長 λ 會比入射波長縮短。',
+        'zh-Hans': '在均匀深水区中，平面水波遇平面障碍物反射后，反射波的波长 λ 会比入射波长缩短。',
+      },
+      verify: {
+        en: 'Try: Select Reflection mode, sweep Boundary / Barrier Angle from 10° to 50°, and compare λ₁ (Deep) with λ (Reflected).',
+        'zh-Hant': '試試：選擇「反射」模式，將「邊界／障礙角」由 10° 掃至 50°，比較「λ₁（深水）」與「λ（反射波）」。',
+        'zh-Hans': '试试：选择“反射”模式，将“边界／障碍角”从 10° 扫至 50°，比较“λ₁（深水）”与“λ（反射波）”。',
+      },
+      explain: {
+        en: 'Reflection in uniform water depth changes neither wave speed v nor frequency f, so the reflected wavelength stays strictly equal to λ₁ (with θ_r = θ_i).',
+        'zh-Hant': '在均勻水深中反射不會改變波速 v 或頻率 f，因此反射波長與入射波長 λ₁ 完全相等（且滿足 θ_r = θ_i）。',
+        'zh-Hans': '在均匀水深中反射不会改变波速 v 或频率 f，因此反射波长与入射波长 λ₁ 完全相等（且满足 θ_r = θ_i）。',
       },
     },
   ],

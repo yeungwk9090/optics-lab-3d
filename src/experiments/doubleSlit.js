@@ -93,6 +93,36 @@ let graphFillMesh = null;
 let graphEnvelopeLine = null;
 let graphBaseLine = null;
 let graphCenterLine = null;
+let probeGraphDot = null;
+let probeGraphConnector = null;
+
+// Surrounding immersion medium tank / glass bath (visible when nMedium > 1.02)
+let mediumTankGroup = null;
+let mediumVolumeMesh = null;
+let mediumEdgesLine = null;
+let mediumTopMesh = null;
+let mediumLabel = null;
+
+// Interactive Screen Point Probe P + Path-Difference Rays + 3D Drag Handle
+let probeGroup = null;
+let probeHaloRing = null;
+let probeTopRing = null;
+let probeDragMesh = null;
+let probeLabel = null;
+let probeRay1Dash = null;
+let probeRay1Glow = null;
+let probeRay2Dash = null;
+let probeRay2Glow = null;
+let labelS1 = null;
+let labelS2 = null;
+
+// Live Wave Superposition preview state (for smooth 60fps canvas animation in tick)
+let previewCanvasCtx = null;
+let previewCanvasW = 220;
+let previewCanvasH = 170;
+let lastProbeState = null;
+let lastShowProbe = true;
+let waveAnimPhase = 0;
 
 // Floating labels
 let labelLaser = null;
@@ -107,6 +137,361 @@ const _coolTint = new THREE.Color(0x38bdf8);
 const _warmTint = new THREE.Color(0xfb923c);
 const _upperRayColor = new THREE.Color();
 const _lowerRayColor = new THREE.Color();
+const _waterColor = new THREE.Color(0x22d3ee);
+const _glassColor = new THREE.Color(0x818cf8);
+const _bathColor = new THREE.Color();
+
+/**
+ * Create a reusable floating canvas-sprite pill whose text & styling can be updated
+ * cleanly without allocating or leaking new textures during live slider/probe drags.
+ */
+function createDynamicPillSprite(initialText, options = {}) {
+  const opts = {
+    fontSize: options.fontSize ?? 28,
+    color: options.color ?? '#e2e8f0',
+    bg: options.bg ?? 'rgba(8, 13, 24, 0.84)',
+    borderColor: options.borderColor ?? 'rgba(148, 163, 184, 0.42)',
+    paddingX: options.paddingX ?? 14,
+    paddingY: options.paddingY ?? 8,
+    scale: options.scale ?? 0.0095,
+    fontWeight: options.fontWeight ?? '600',
+  };
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 32;
+  const ctx = canvas.getContext('2d');
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.minFilter = THREE.LinearFilter;
+
+  const mat = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.renderOrder = 26;
+
+  let lastKey = '';
+  const setText = (text, overrides = null) => {
+    const color = overrides?.color ?? opts.color;
+    const bg = overrides?.bg ?? opts.bg;
+    const borderColor = overrides?.borderColor ?? opts.borderColor;
+    const key = `${text}|${color}|${bg}|${borderColor}`;
+    if (key === lastKey) return;
+    lastKey = key;
+
+    const font = `${opts.fontWeight} ${opts.fontSize}px 'JetBrains Mono', 'Noto Sans TC', 'Noto Sans SC', monospace`;
+    ctx.font = font;
+    const metrics = ctx.measureText(text);
+    const w = Math.max(8, Math.ceil(metrics.width + opts.paddingX * 2));
+    const h = Math.max(8, Math.ceil(opts.fontSize + opts.paddingY * 2));
+
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    } else {
+      ctx.clearRect(0, 0, w, h);
+    }
+
+    const r = Math.min(12, h / 2);
+    ctx.fillStyle = bg;
+    ctx.beginPath();
+    ctx.roundRect(1, 1, w - 2, h - 2, r);
+    ctx.fill();
+
+    if (borderColor) {
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(1, 1, w - 2, h - 2, r);
+      ctx.stroke();
+    }
+
+    ctx.font = font;
+    ctx.fillStyle = color;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, w / 2, h / 2 + 1);
+
+    texture.needsUpdate = true;
+    sprite.scale.set(w * opts.scale, h * opts.scale, 1);
+  };
+
+  sprite.userData.setText = setText;
+  setText(initialText);
+  return sprite;
+}
+
+/**
+ * Draw the live Wave Superposition oscilloscope preview (Wave 1 cyan, Wave 2 amber
+ * shifted by Δφ, and Resultant Wave E₁ + E₂ emerald/white).
+ */
+function drawWaveSuperposition(ctx, w, h, state, phase = 0) {
+  if (!ctx || !state) return;
+  const {
+    deltaPhi,
+    absCycles,
+    isIncoherent,
+    isWhite,
+    isConstructive,
+    isDestructive,
+    intensityP,
+    envP,
+    showEnvelope,
+  } = state;
+
+  // Deep matte lab oscilloscope backdrop
+  ctx.fillStyle = '#050912';
+  ctx.fillRect(0, 0, w, h);
+
+  const padL = 8;
+  const padR = 8;
+  const plotW = w - padL - padR;
+
+  // Band 1: E1 (cyan) & E2 (amber); Band 2: Resultant E1 + E2 (emerald/white)
+  const yMid1 = 52;
+  const amp1 = 21;
+  const yDiv = 84;
+  const yMid2 = 121;
+  const amp2 = 12.2; // ±2A reaches ±24.4 px cleanly inside Band 2
+
+  // Subtle vertical phase grid (2.5 full wave cycles across plotW)
+  const cyclesShown = 2.5;
+  ctx.strokeStyle = 'rgba(71, 85, 105, 0.24)';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([2, 3]);
+  for (let i = 1; i < 5; i += 1) {
+    const gx = padL + (i / 5) * plotW;
+    ctx.beginPath();
+    ctx.moveTo(gx, 21);
+    ctx.lineTo(gx, 151);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  // Horizontal zero axes
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(padL, yMid1);
+  ctx.lineTo(w - padR, yMid1);
+  ctx.moveTo(padL, yMid2);
+  ctx.lineTo(w - padR, yMid2);
+  ctx.stroke();
+
+  // Divider between component waves and resultant wave
+  ctx.strokeStyle = 'rgba(100, 116, 139, 0.34)';
+  ctx.beginPath();
+  ctx.moveTo(padL, yDiv);
+  ctx.lineTo(w - padR, yDiv);
+  ctx.stroke();
+
+  // Subtle ±2A dashed guide rails in Resultant band
+  ctx.strokeStyle = 'rgba(52, 211, 153, 0.18)';
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath();
+  ctx.moveTo(padL, yMid2 - 2 * amp2);
+  ctx.lineTo(w - padR, yMid2 - 2 * amp2);
+  ctx.moveTo(padL, yMid2 + 2 * amp2);
+  ctx.lineTo(w - padR, yMid2 + 2 * amp2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Top legend bar (E1 cyan · E2 amber · Δφ readout)
+  ctx.font = "600 9.5px 'JetBrains Mono', monospace";
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(padL, 7, 7, 3);
+  ctx.fillText('E₁(S₁)', padL + 10, 9);
+
+  ctx.fillStyle = '#fbbf24';
+  ctx.fillRect(padL + 52, 7, 7, 3);
+  ctx.fillText('E₂(S₂)', padL + 62, 9);
+
+  ctx.textAlign = 'right';
+  if (isIncoherent) {
+    ctx.fillStyle = '#fde68a';
+    ctx.fillText('Δφ(t) random', w - padR, 9);
+  } else {
+    const phiPi = Math.abs(deltaPhi / Math.PI);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillText(`Δφ=${phiPi.toFixed(2)}π`, w - padR, 9);
+  }
+
+  // Band 2 micro-labels
+  ctx.font = "600 8.5px 'JetBrains Mono', monospace";
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#6ee7b7';
+  ctx.fillText('E₁+E₂', padL + 1, yDiv + 8);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.78)';
+  ctx.fillText(`I/I₀=${Math.round(Math.max(0, Math.min(1, intensityP)) * 100)}%`, w - padR, yDiv + 8);
+
+  const steps = 110;
+  const kSpan = cyclesShown * Math.PI * 2;
+
+  // Draw Wave 1 (cyan) in Band 1
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 1.75;
+  ctx.beginPath();
+  for (let i = 0; i <= steps; i += 1) {
+    const u = i / steps;
+    const px = padL + u * plotW;
+    const py = yMid1 - amp1 * Math.sin(u * kSpan - phase);
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+
+  if (isIncoherent) {
+    // Draw drifting uncoupled ghost phases for E2 so random Δφ(t) is unmistakable
+    const ghostOffsets = [0.6, 2.2, 4.1];
+    for (let g = 0; g < ghostOffsets.length; g += 1) {
+      const randShift = ghostOffsets[g] + Math.sin(phase * 1.7 + g * 2.1) * 1.9;
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.24)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i += 1) {
+        const u = i / steps;
+        const px = padL + u * plotW;
+        const py = yMid1 - amp1 * Math.sin(u * kSpan - phase - randShift);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+    const jitterShift = Math.sin(phase * 2.9) * 2.8 + Math.cos(phase * 1.3) * 1.7;
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 1.65;
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i += 1) {
+      const u = i / steps;
+      const px = padL + u * plotW;
+      const py = yMid1 - amp1 * Math.sin(u * kSpan - phase - jitterShift);
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+
+    // Resultant band: fluctuating ghost + steady dashed incoherent RMS envelope (I1 + I2)
+    ctx.strokeStyle = 'rgba(52, 211, 153, 0.25)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i += 1) {
+      const u = i / steps;
+      const px = padL + u * plotW;
+      const e1 = Math.sin(u * kSpan - phase);
+      const e2 = Math.sin(u * kSpan - phase - jitterShift);
+      const py = yMid2 - amp2 * (e1 + e2);
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+
+    const rmsBand = amp2 * Math.SQRT2 * Math.sqrt(Math.max(0.05, intensityP));
+    ctx.strokeStyle = '#fde68a';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(padL, yMid2 - rmsBand);
+    ctx.lineTo(w - padR, yMid2 - rmsBand);
+    ctx.moveTo(padL, yMid2 + rmsBand);
+    ctx.lineTo(w - padR, yMid2 + rmsBand);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  } else {
+    // Draw Wave 2 (amber, shifted by Δφ) in Band 1
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 1.75;
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i += 1) {
+      const u = i / steps;
+      const px = padL + u * plotW;
+      const py = yMid1 - amp1 * Math.sin(u * kSpan - phase - deltaPhi);
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+
+    // Draw Resultant Wave E1 + E2 (emerald fill + emerald glow + bright white core)
+    ctx.beginPath();
+    ctx.moveTo(padL, yMid2);
+    for (let i = 0; i <= steps; i += 1) {
+      const u = i / steps;
+      const px = padL + u * plotW;
+      const eRes = Math.sin(u * kSpan - phase) + Math.sin(u * kSpan - phase - deltaPhi);
+      ctx.lineTo(px, yMid2 - amp2 * eRes);
+    }
+    ctx.lineTo(w - padR, yMid2);
+    ctx.closePath();
+    ctx.fillStyle = isDestructive
+      ? 'rgba(251, 146, 60, 0.16)'
+      : 'rgba(52, 211, 153, 0.22)';
+    ctx.fill();
+
+    // Emerald glow halo
+    ctx.strokeStyle = isDestructive ? '#fb923c' : '#34d399';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i += 1) {
+      const u = i / steps;
+      const px = padL + u * plotW;
+      const eRes = Math.sin(u * kSpan - phase) + Math.sin(u * kSpan - phase - deltaPhi);
+      const py = yMid2 - amp2 * eRes;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+
+    // Crisp white-emerald core
+    ctx.strokeStyle = isDestructive ? '#ffedd5' : '#ecfdf5';
+    ctx.lineWidth = 1.45;
+    ctx.stroke();
+
+    if (isDestructive) {
+      ctx.font = "700 9px 'JetBrains Mono', monospace";
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fdba74';
+      ctx.fillText('CANCELLED (E₁ + E₂ ≈ 0)', w / 2, yMid2 - 11);
+    } else if (showEnvelope && envP < 0.04) {
+      ctx.font = "700 8.5px 'JetBrains Mono', monospace";
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fde68a';
+      ctx.fillText('Diffraction Envelope Min!', w / 2, yMid2 - 14);
+    }
+  }
+
+  // Bottom status bar showing Δs / λ_n verdict
+  ctx.fillStyle = 'rgba(10, 16, 28, 0.94)';
+  ctx.fillRect(0, h - 18, w, 18);
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, h - 18);
+  ctx.lineTo(w, h - 18);
+  ctx.stroke();
+
+  ctx.font = "700 9.5px 'JetBrains Mono', monospace";
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  if (isIncoherent) {
+    ctx.fillStyle = '#fde68a';
+    ctx.fillText('Incoherent → Avg I₁ + I₂', w / 2, h - 9);
+  } else {
+    const lamTag = isWhite ? 'λ₅₅₀/n' : 'λ_n';
+    const verdict = isConstructive
+      ? 'Constructive!'
+      : isDestructive
+        ? 'Destructive!'
+        : 'Partial';
+    ctx.fillStyle = isConstructive ? '#6ee7b7' : isDestructive ? '#fb923c' : '#7dd3fc';
+    ctx.fillText(`${absCycles.toFixed(2)} ${lamTag} → ${verdict}`, w / 2, h - 9);
+  }
+}
 
 /**
  * Create a ribbon (triangle-strip style quad mesh) along a 2D curve in the XZ plane
@@ -191,15 +576,18 @@ function incoherentDoubleSlitIntensity(yPhys, D, dMeters, aMeters, lambdaMeters)
 
 /**
  * Integrate normalized RGB + perceptual luminance across 25 visible spectral samples (390-690 nm).
- * Per-channel normalization guarantees m = 0 (where I = 1 for all λ) renders as pure white.
+ * In a medium of refractive index n, each sample wavelength shrinks to λ_n = λ₀ / n while its
+ * perceptual frequency/color stays unchanged (s.rgb). Per-channel normalization guarantees m = 0
+ * (where I = 1 for all λ) renders as pure white.
  */
-function sampleWhiteLightRGB(sinTheta, yPhys, D, dMeters, aMeters, showEnvelope, isIncoherent = false) {
+function sampleWhiteLightRGB(sinTheta, yPhys, D, dMeters, aMeters, showEnvelope, isIncoherent = false, nMedium = 1.0) {
   let accR = 0;
   let accG = 0;
   let accB = 0;
+  const invN = 1 / Math.max(1.0, nMedium);
   for (let i = 0; i < WHITE_SAMPLES.length; i += 1) {
     const s = WHITE_SAMPLES[i];
-    const lamM = s.nm * 1e-9;
+    const lamM = s.nm * 1e-9 * invN;
     const I = isIncoherent
       ? incoherentDoubleSlitIntensity(yPhys, D, dMeters, aMeters, lamM)
       : doubleSlitIntensity(sinTheta, dMeters, aMeters, lamM, showEnvelope);
@@ -358,7 +746,7 @@ function drawSlitDecal(dMm, aMm, rgb, isIncoherent = false) {
  * Render the 1024x512 crisp interference fringe pattern (or smooth incoherent sum)
  * and bottom mm scale on the 3D viewing screen.
  */
-function drawViewingScreen(params, rgb, isWhite, isIncoherent) {
+function drawViewingScreen(params, rgb, isWhite, isIncoherent, nMedium) {
   if (!screenCtx || !screenTex) return;
   const { wavelength, d, a, D, showEnvelope } = params;
   const ctx = screenCtx;
@@ -367,7 +755,7 @@ function drawViewingScreen(params, rgb, isWhite, isIncoherent) {
 
   const dMeters = d * 1e-3;
   const aMeters = a * 1e-3;
-  const lambdaMeters = wavelength * 1e-9;
+  const lambdaEffMeters = (wavelength * 1e-9) / nMedium;
 
   // Fill background deep matte black-blue
   ctx.fillStyle = '#04070e';
@@ -392,7 +780,7 @@ function drawViewingScreen(params, rgb, isWhite, isIncoherent) {
     const sinTheta = yPhys / Math.hypot(yPhys, D);
 
     if (isWhite) {
-      const wl = sampleWhiteLightRGB(sinTheta, yPhys, D, dMeters, aMeters, showEnvelope, isIncoherent);
+      const wl = sampleWhiteLightRGB(sinTheta, yPhys, D, dMeters, aMeters, showEnvelope, isIncoherent, nMedium);
       // Gentle perceptual gamma while preserving vivid rainbow saturation & pure white m = 0
       const pr = Math.pow(wl.r, 0.78);
       const pg = Math.pow(wl.g, 0.78);
@@ -409,8 +797,8 @@ function drawViewingScreen(params, rgb, isWhite, isIncoherent) {
       colB[px] = Math.min(255, Math.max(14, Math.round(14 + sb * 241)));
     } else {
       const I = isIncoherent
-        ? incoherentDoubleSlitIntensity(yPhys, D, dMeters, aMeters, lambdaMeters)
-        : doubleSlitIntensity(sinTheta, dMeters, aMeters, lambdaMeters, showEnvelope);
+        ? incoherentDoubleSlitIntensity(yPhys, D, dMeters, aMeters, lambdaEffMeters)
+        : doubleSlitIntensity(sinTheta, dMeters, aMeters, lambdaEffMeters, showEnvelope);
       const b = Math.pow(Math.max(0, Math.min(1, I)), 0.72); // realistic bloom response
 
       // Slight bright white-hot core near intensity peaks
@@ -588,7 +976,7 @@ function createGraphFillMesh(sampleCount, color) {
   return mesh;
 }
 
-function updateGraph(params, rgb, screenX, isWhite, isIncoherent) {
+function updateGraph(params, rgb, screenX, isWhite, isIncoherent, nMedium) {
   const { wavelength, d, a, D, showEnvelope } = params;
   const axisY = BENCH_CONSTANTS.OPTICAL_AXIS_Y;
   const graphY = axisY + 0.04;
@@ -596,7 +984,7 @@ function updateGraph(params, rgb, screenX, isWhite, isIncoherent) {
 
   const dMeters = d * 1e-3;
   const aMeters = a * 1e-3;
-  const refLambdaMeters = (isWhite ? WHITE_REF_NM : wavelength) * 1e-9;
+  const refLambdaEffMeters = ((isWhite ? WHITE_REF_NM : wavelength) * 1e-9) / nMedium;
 
   const xs = new Float32Array(GRAPH_SAMPLES);
   const zs = new Float32Array(GRAPH_SAMPLES);
@@ -611,11 +999,11 @@ function updateGraph(params, rgb, screenX, isWhite, isIncoherent) {
     const sinTheta = yPhys / Math.hypot(yPhys, D);
 
     const I = isWhite
-      ? sampleWhiteLightRGB(sinTheta, yPhys, D, dMeters, aMeters, showEnvelope, isIncoherent).lum
+      ? sampleWhiteLightRGB(sinTheta, yPhys, D, dMeters, aMeters, showEnvelope, isIncoherent, nMedium).lum
       : isIncoherent
-        ? incoherentDoubleSlitIntensity(yPhys, D, dMeters, aMeters, refLambdaMeters)
-        : doubleSlitIntensity(sinTheta, dMeters, aMeters, refLambdaMeters, showEnvelope);
-    const env = singleSlitEnvelope(sinTheta, aMeters, refLambdaMeters);
+        ? incoherentDoubleSlitIntensity(yPhys, D, dMeters, aMeters, refLambdaEffMeters)
+        : doubleSlitIntensity(sinTheta, dMeters, aMeters, refLambdaEffMeters, showEnvelope);
+    const env = singleSlitEnvelope(sinTheta, aMeters, refLambdaEffMeters);
     const xI = I * (GRAPH_DEPTH_X - 0.06);
     const xEnv = env * (GRAPH_DEPTH_X - 0.06);
 
@@ -668,12 +1056,13 @@ function updateGraph(params, rgb, screenX, isWhite, isIncoherent) {
 /**
  * Update the diverging translucent laser fan & representative order rays from the two slits to the screen.
  */
-function updateWaveFan(params, rgb, screenX, isWhite, isIncoherent) {
+function updateWaveFan(params, rgb, screenX, isWhite, isIncoherent, nMedium, showProbe) {
   const { wavelength, d, D } = params;
   const axisY = BENCH_CONSTANTS.OPTICAL_AXIS_Y;
   const slitExitX = SLIT_X + 0.075;
   const screenFaceX = screenX - 0.015;
   const halfSlitVisual = (d / 0.5) * 0.86; // matches decal visual scale nicely on 3.2m plate
+  const rayDimScale = showProbe ? 0.58 : 1.0;
 
   // Update translucent diffraction cone in XZ plane
   const fanPos = fanMesh.geometry.attributes.position.array;
@@ -707,7 +1096,7 @@ function updateWaveFan(params, rgb, screenX, isWhite, isIncoherent) {
       const frac = spreadFracs[i];
       const pair = rayPairs[i];
       const targetZ = frac * SCREEN_HALF_W;
-      const opacity = i === 2 ? 0.30 : (i === 1 || i === 3) ? 0.22 : 0.15;
+      const opacity = (i === 2 ? 0.30 : (i === 1 || i === 3) ? 0.22 : 0.15) * rayDimScale;
 
       pair.upper.material.dashSize = 0.12;
       pair.upper.material.gapSize = 0.18;
@@ -727,13 +1116,13 @@ function updateWaveFan(params, rgb, screenX, isWhite, isIncoherent) {
   } else {
     // Representative constructive order rays from upper & lower slits (m = 0, ±1, ±2)
     const dMeters = d * 1e-3;
-    const lambdaMeters = (isWhite ? WHITE_REF_NM : wavelength) * 1e-9;
+    const lambdaEffMeters = ((isWhite ? WHITE_REF_NM : wavelength) * 1e-9) / nMedium;
     const targetOrders = [-2, -1, 0, 1, 2];
 
     for (let i = 0; i < rayPairs.length; i += 1) {
       const m = targetOrders[i];
       const pair = rayPairs[i];
-      const sinT = (m * lambdaMeters) / dMeters;
+      const sinT = (m * lambdaEffMeters) / dMeters;
 
       if (Math.abs(sinT) >= 0.95) {
         pair.upper.visible = false;
@@ -750,7 +1139,7 @@ function updateWaveFan(params, rgb, screenX, isWhite, isIncoherent) {
       }
 
       const targetZ = (yPhys / Y_PHYS_MAX) * SCREEN_HALF_W;
-      const opacity = m === 0 ? 0.56 : Math.abs(m) === 1 ? 0.36 : 0.24;
+      const opacity = (m === 0 ? 0.56 : Math.abs(m) === 1 ? 0.36 : 0.24) * rayDimScale;
       const rayHex = isWhite
         ? (m === 0 ? WHITE_BEAM_HEX : Math.abs(m) === 1 ? 0xc7d2fe : 0xfed7aa)
         : rgb.hex;
@@ -791,6 +1180,192 @@ function updateWaveFan(params, rgb, screenX, isWhite, isIncoherent) {
   }
 }
 
+/**
+ * Update the translucent tinted liquid immersion tank / glass bath enclosing the region
+ * between slit plate and viewing screen whenever nMedium > 1.02.
+ */
+function updateMediumTank(nMedium, screenX, refLambdaEffNm, isWhite) {
+  if (!mediumTankGroup || !mediumLabel) return;
+  const immersed = nMedium > 1.02;
+  mediumTankGroup.visible = immersed;
+  mediumLabel.visible = immersed;
+  if (!immersed) return;
+
+  const axisY = BENCH_CONSTANTS.OPTICAL_AXIS_Y;
+  const tankStartX = SLIT_X + 0.10;
+  const tankEndX = screenX - 0.04;
+  const tankLen = Math.max(0.4, tankEndX - tankStartX);
+  const tankW = SCREEN_WIDTH + 0.36;
+  const tankH = SCREEN_HEIGHT + 0.36;
+  const centerX = (tankStartX + tankEndX) * 0.5;
+
+  mediumTankGroup.position.set(centerX, axisY, 0);
+  mediumTankGroup.scale.set(tankLen, tankH, tankW);
+
+  // Cool aqua tint for water (~1.33) transitioning smoothly to pale cyan-indigo for denser glass (1.50+)
+  const t = Math.max(0, Math.min(1, (nMedium - 1.02) / (1.60 - 1.02)));
+  const glassMix = Math.max(0, Math.min(1, (nMedium - 1.33) / (1.60 - 1.33)));
+  _bathColor.copy(_waterColor).lerp(_glassColor, glassMix * 0.85);
+
+  if (mediumVolumeMesh) {
+    mediumVolumeMesh.material.color.copy(_bathColor);
+    mediumVolumeMesh.material.opacity = 0.06 + 0.095 * t;
+  }
+  if (mediumTopMesh) {
+    mediumTopMesh.material.color.copy(_bathColor);
+    mediumTopMesh.material.opacity = 0.11 + 0.10 * t;
+  }
+  if (mediumEdgesLine) {
+    mediumEdgesLine.material.color.copy(_bathColor);
+    mediumEdgesLine.material.opacity = 0.36 + 0.30 * t;
+  }
+
+  const pillText = isWhite
+    ? `Medium n = ${nMedium.toFixed(2)} (λ_n = ${Math.round(refLambdaEffNm)} nm ref)`
+    : `Medium n = ${nMedium.toFixed(2)} (λ_n = ${Math.round(refLambdaEffNm)} nm)`;
+  const isGlass = nMedium >= 1.43;
+  mediumLabel.userData.setText(pillText, {
+    color: isGlass ? '#c7d2fe' : '#a5f3fc',
+    bg: isGlass ? 'rgba(17, 20, 48, 0.86)' : 'rgba(6, 28, 42, 0.86)',
+    borderColor: isGlass ? 'rgba(129, 140, 248, 0.58)' : 'rgba(34, 211, 238, 0.55)',
+  });
+  mediumLabel.position.set(centerX, axisY + tankH * 0.5 + 0.42, 0);
+}
+
+/**
+ * Update the glowing amber 3D Probe Pin P, luminous S₁ → P (cyan) and S₂ → P (amber)
+ * path-difference rays, drag target, graph marker, and live Wave Superposition preview.
+ */
+function updateProbe(params, screenX, probeState) {
+  const showProbe = params.showProbe !== undefined ? Boolean(params.showProbe) : true;
+  lastShowProbe = showProbe;
+
+  if (probeGroup) probeGroup.visible = showProbe;
+  if (probeDragMesh) probeDragMesh.visible = showProbe;
+  if (probeLabel) probeLabel.visible = showProbe;
+  if (probeRay1Dash) probeRay1Dash.visible = showProbe;
+  if (probeRay1Glow) probeRay1Glow.visible = showProbe;
+  if (probeRay2Dash) probeRay2Dash.visible = showProbe;
+  if (probeRay2Glow) probeRay2Glow.visible = showProbe;
+  if (labelS1) labelS1.visible = showProbe;
+  if (labelS2) labelS2.visible = showProbe;
+  if (probeGraphDot) probeGraphDot.visible = showProbe;
+  if (probeGraphConnector) probeGraphConnector.visible = showProbe;
+
+  if (!showProbe) {
+    lastProbeState = null;
+    previewCanvasCtx = null;
+    if (uiRef && typeof uiRef.setImagePreview === 'function') {
+      uiRef.setImagePreview(null);
+    }
+    return;
+  }
+
+  lastProbeState = probeState;
+
+  const axisY = BENCH_CONSTANTS.OPTICAL_AXIS_Y;
+  const slitExitX = SLIT_X + 0.08;
+  const halfSlitVisual = (params.d / 0.5) * 0.86;
+  const probeX = screenX - 0.04;
+  const probeZ = (probeState.yP / Y_PHYS_MAX) * SCREEN_HALF_W;
+
+  if (probeGroup) {
+    probeGroup.position.set(probeX, axisY, probeZ);
+  }
+  if (probeDragMesh) {
+    probeDragMesh.position.set(probeX - 0.05, axisY, probeZ);
+  }
+
+  // Luminous dashed path-difference rays: S₁ → P (cyan) and S₂ → P (amber)
+  _pA.set(slitExitX, axisY, -halfSlitVisual);
+  _pB.set(probeX, axisY, probeZ);
+  if (probeRay1Dash) probeRay1Dash.setEndpoints(_pA, _pB, 0x38bdf8, 0.96);
+  if (probeRay1Glow) probeRay1Glow.setEndpoints(_pA, _pB, 0.42, 0x38bdf8);
+
+  _pA.set(slitExitX, axisY, halfSlitVisual);
+  _pB.set(probeX, axisY, probeZ);
+  if (probeRay2Dash) probeRay2Dash.setEndpoints(_pA, _pB, 0xfbbf24, 0.96);
+  if (probeRay2Glow) probeRay2Glow.setEndpoints(_pA, _pB, 0.42, 0xfbbf24);
+
+  if (labelS1) {
+    labelS1.position.set(slitExitX + 0.28, axisY + 0.34, -halfSlitVisual - 0.34);
+  }
+  if (labelS2) {
+    labelS2.position.set(slitExitX + 0.28, axisY + 0.34, halfSlitVisual + 0.34);
+  }
+
+  // Floating pill above Probe Pin P
+  if (probeLabel) {
+    const signStr = probeState.probeY >= 0 ? '+' : '';
+    const pText = probeState.isIncoherent
+      ? `P (${signStr}${probeState.probeY.toFixed(1)} mm)`
+      : `P (${signStr}${probeState.probeY.toFixed(1)} mm · ${probeState.absCycles.toFixed(2)} λ_n)`;
+    probeLabel.userData.setText(pText, {
+      color: probeState.isConstructive ? '#a7f3d0' : probeState.isDestructive ? '#fed7aa' : '#fde68a',
+      bg: 'rgba(24, 16, 6, 0.88)',
+      borderColor: probeState.isConstructive
+        ? 'rgba(52, 211, 153, 0.65)'
+        : probeState.isDestructive
+          ? 'rgba(251, 146, 60, 0.65)'
+          : 'rgba(251, 191, 36, 0.65)',
+    });
+    probeLabel.position.set(probeX - 0.55, axisY + 0.58, probeZ);
+  }
+
+  // Sync glowing amber probe dot on the 3D XZ-plane Intensity Graph behind the screen
+  const xI = Math.max(0, Math.min(1, probeState.intensityP)) * (GRAPH_DEPTH_X - 0.06);
+  if (probeGraphDot) {
+    probeGraphDot.position.set(xI, 0.045, probeZ);
+  }
+  if (probeGraphConnector) {
+    _pA.set(screenX + 0.14, axisY + 0.04, probeZ);
+    _pB.set(screenX + GRAPH_OFFSET_X + xI, axisY + 0.04, probeZ);
+    probeGraphConnector.setEndpoints(_pA, _pB, 0xfbbf24, 0.72);
+  }
+
+  // Update live Wave Superposition Preview Window (ui.setImagePreview)
+  if (uiRef && typeof uiRef.setImagePreview === 'function') {
+    const iPct = Math.round(Math.max(0, Math.min(1, probeState.intensityP)) * 100);
+    const deltaSNm = Math.abs(probeState.deltaS) * 1e9;
+    const lamTag = probeState.isWhite ? 'λ₅₅₀/n' : 'λ_n';
+
+    let badge;
+    let badgeTone;
+    let caption;
+
+    if (probeState.isIncoherent) {
+      badge = 'Δφ(t) Random';
+      badgeTone = 'real';
+      caption = `y_P = ${probeState.probeY.toFixed(1)} mm · Δφ varies randomly → I = I₁ + I₂ (${iPct}%)`;
+    } else if (probeState.isConstructive) {
+      badge = `${probeState.absCycles.toFixed(2)} ${lamTag} · Constructive`;
+      badgeTone = '';
+      caption = `Δs = ${deltaSNm.toFixed(0)} nm (${probeState.absCycles.toFixed(2)} ${lamTag}) → Constructive! I/I₀ = ${iPct}%`;
+    } else if (probeState.isDestructive) {
+      badge = `${probeState.absCycles.toFixed(2)} ${lamTag} · Destructive`;
+      badgeTone = 'real';
+      caption = `Δs = ${deltaSNm.toFixed(0)} nm (${probeState.absCycles.toFixed(2)} ${lamTag}) → Destructive! I/I₀ = ${iPct}%`;
+    } else {
+      badge = `${probeState.absCycles.toFixed(2)} ${lamTag} · Partial`;
+      badgeTone = 'virtual';
+      caption = `Δs = ${deltaSNm.toFixed(0)} nm · Δφ = ${(Math.abs(probeState.deltaPhi) / Math.PI).toFixed(2)}π · I/I₀ = ${iPct}%`;
+    }
+
+    uiRef.setImagePreview({
+      title: `Wave Superposition at P`,
+      badge,
+      badgeTone,
+      caption,
+      draw: (ctx, w, h) => {
+        previewCanvasCtx = ctx;
+        previewCanvasW = w;
+        previewCanvasH = h;
+        drawWaveSuperposition(ctx, w, h, probeState, waveAnimPhase);
+      },
+    });
+  }
+}
+
 export default {
   id: 'doubleSlit',
   title: "Young's Double Slit",
@@ -810,10 +1385,13 @@ export default {
     sourceMode: 'mono',
     coherence: 'coherent',
     wavelength: 560,
+    nMedium: 1.00,
     d: 0.20,
     a: 0.04,
     D: 1.5,
     showEnvelope: true,
+    showProbe: true,
+    probeY: 2.1,
   },
   controls: [
     {
@@ -846,6 +1424,16 @@ export default {
       decimals: 0,
       isWavelength: true,
       enabledWhen: (p) => p.sourceMode === 'mono',
+    },
+    {
+      key: 'nMedium',
+      type: 'range',
+      label: 'Surrounding Index n',
+      min: 1.00,
+      max: 1.60,
+      step: 0.01,
+      decimals: 2,
+      hint: 'Air = 1.00 · Water = 1.33 · Glass = 1.52 (λ_n = λ₀ / n shrinks fringe spacing!)',
     },
     {
       key: 'd',
@@ -882,6 +1470,23 @@ export default {
       type: 'toggle',
       label: 'Show Diffraction Envelope',
       hint: 'Overlay single-slit sinc²(α) envelope curve',
+    },
+    {
+      key: 'showProbe',
+      type: 'toggle',
+      label: 'Show Screen Point Probe P',
+      hint: 'Inspect path difference Δs and live wave superposition at point P',
+    },
+    {
+      key: 'probeY',
+      type: 'range',
+      label: 'Probe Position y_P',
+      min: -20.0,
+      max: 20.0,
+      step: 0.1,
+      unit: 'mm',
+      decimals: 1,
+      enabledWhen: (p) => Boolean(p.showProbe),
     },
   ],
 
@@ -1101,7 +1706,227 @@ export default {
       0.5
     );
     graphGroup.add(graphBaseLine, graphCenterLine);
+
+    // Synchronized glowing amber probe dot on the 3D XZ-plane I(y) curve
+    probeGraphDot = new THREE.Mesh(
+      new THREE.SphereGeometry(0.09, 16, 12),
+      new THREE.MeshBasicMaterial({ color: 0xfbbf24, toneMapped: false })
+    );
+    probeGraphDot.renderOrder = 19;
+    graphGroup.add(probeGraphDot);
+
     root.add(graphGroup);
+
+    probeGraphConnector = createDashedLine(
+      new THREE.Vector3(),
+      new THREE.Vector3(),
+      0xfbbf24,
+      0.14,
+      0.10,
+      0.72
+    );
+    probeGraphConnector.renderOrder = 18;
+    root.add(probeGraphConnector);
+
+    // Translucent liquid immersion tank / glass bath (shown when nMedium > 1.02)
+    mediumTankGroup = new THREE.Group();
+    mediumTankGroup.name = 'immersionMediumTank';
+    const unitBox = new THREE.BoxGeometry(1, 1, 1);
+    mediumVolumeMesh = new THREE.Mesh(
+      unitBox,
+      new THREE.MeshBasicMaterial({
+        color: 0x22d3ee,
+        transparent: true,
+        opacity: 0.11,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    mediumVolumeMesh.renderOrder = 1;
+    mediumTankGroup.add(mediumVolumeMesh);
+
+    const topMeniscus = new THREE.PlaneGeometry(1, 1);
+    mediumTopMesh = new THREE.Mesh(
+      topMeniscus,
+      new THREE.MeshBasicMaterial({
+        color: 0x22d3ee,
+        transparent: true,
+        opacity: 0.16,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    mediumTopMesh.rotation.x = -Math.PI / 2;
+    mediumTopMesh.position.y = 0.5;
+    mediumTopMesh.renderOrder = 2;
+    mediumTankGroup.add(mediumTopMesh);
+
+    mediumEdgesLine = new THREE.LineSegments(
+      new THREE.EdgesGeometry(unitBox),
+      new THREE.LineBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.52,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    mediumEdgesLine.renderOrder = 4;
+    mediumTankGroup.add(mediumEdgesLine);
+    mediumTankGroup.visible = false;
+    root.add(mediumTankGroup);
+
+    mediumLabel = createDynamicPillSprite('Medium n = 1.33 (λ_n = 421 nm)', {
+      fontSize: 28,
+      color: '#a5f3fc',
+      bg: 'rgba(6, 28, 42, 0.86)',
+      borderColor: 'rgba(34, 211, 238, 0.55)',
+      scale: 0.0098,
+    });
+    mediumLabel.visible = false;
+    root.add(mediumLabel);
+
+    // Glowing amber 3D Probe Pin P on the viewing screen face
+    probeGroup = new THREE.Group();
+    probeGroup.name = 'screenProbePinP';
+
+    const probeCore = new THREE.Mesh(
+      new THREE.SphereGeometry(0.135, 20, 16),
+      new THREE.MeshBasicMaterial({ color: 0xfbbf24, toneMapped: false })
+    );
+    probeCore.renderOrder = 20;
+    probeGroup.add(probeCore);
+
+    const probeCenter = new THREE.Mesh(
+      new THREE.SphereGeometry(0.068, 14, 12),
+      new THREE.MeshBasicMaterial({ color: 0xfffbeb, toneMapped: false })
+    );
+    probeCenter.renderOrder = 21;
+    probeGroup.add(probeCenter);
+
+    // Vertical ring facing -X (3D view) and horizontal ring in XZ plane (2D top-down view)
+    probeHaloRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.24, 0.024, 10, 32),
+      new THREE.MeshBasicMaterial({
+        color: 0xf59e0b,
+        transparent: true,
+        opacity: 0.86,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    probeHaloRing.rotation.y = Math.PI / 2;
+    probeHaloRing.renderOrder = 19;
+    probeGroup.add(probeHaloRing);
+
+    probeTopRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.24, 0.022, 10, 32),
+      new THREE.MeshBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.78,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    probeTopRing.rotation.x = Math.PI / 2;
+    probeTopRing.renderOrder = 19;
+    probeGroup.add(probeTopRing);
+
+    // Tactile amber grab-pin stem protruding slightly toward -X
+    const pinStem = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.024, 0.024, 0.34, 10),
+      new THREE.MeshBasicMaterial({ color: 0xf59e0b, toneMapped: false })
+    );
+    pinStem.rotation.z = Math.PI / 2;
+    pinStem.position.set(-0.20, 0, 0);
+    pinStem.renderOrder = 20;
+    probeGroup.add(pinStem);
+
+    const pinKnob = new THREE.Mesh(
+      new THREE.SphereGeometry(0.062, 14, 12),
+      new THREE.MeshBasicMaterial({ color: 0xfde68a, toneMapped: false })
+    );
+    pinKnob.position.set(-0.37, 0, 0);
+    pinKnob.renderOrder = 21;
+    probeGroup.add(pinKnob);
+
+    // Crisp vertical amber hairline reticle aligned with the active fringe band at y_P
+    const hairline = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.024, SCREEN_HEIGHT * 0.74),
+      new THREE.MeshBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.74,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    hairline.rotation.y = -Math.PI / 2;
+    hairline.position.set(0.012, 0.19, 0);
+    hairline.renderOrder = 18;
+    probeGroup.add(hairline);
+
+    root.add(probeGroup);
+
+    // Generous invisible raycast drag target for getDragHandles() / onDrag()
+    probeDragMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1.05, SCREEN_HEIGHT * 0.9, 1.1),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.0,
+        depthWrite: false,
+      })
+    );
+    probeDragMesh.name = 'dragHandle_probeP';
+    probeDragMesh.userData.dragId = 'probeP';
+    root.add(probeDragMesh);
+
+    // Luminous dashed path-difference rays S₁ → P (cyan) and S₂ → P (amber)
+    probeRay1Dash = createDashedLine(new THREE.Vector3(), new THREE.Vector3(), 0x38bdf8, 0.28, 0.12, 0.96);
+    probeRay1Dash.renderOrder = 17;
+    probeRay1Glow = createLaserRay(0x38bdf8, 0.015, 0.044);
+
+    probeRay2Dash = createDashedLine(new THREE.Vector3(), new THREE.Vector3(), 0xfbbf24, 0.28, 0.12, 0.96);
+    probeRay2Dash.renderOrder = 17;
+    probeRay2Glow = createLaserRay(0xfbbf24, 0.015, 0.044);
+
+    root.add(probeRay1Glow, probeRay1Dash, probeRay2Glow, probeRay2Dash);
+
+    labelS1 = createTextSprite('S₁', {
+      fontSize: 26,
+      color: '#7dd3fc',
+      bg: 'rgba(8, 24, 38, 0.86)',
+      borderColor: 'rgba(56, 189, 248, 0.55)',
+      paddingX: 10,
+      paddingY: 5,
+      scale: 0.0086,
+    });
+    labelS2 = createTextSprite('S₂', {
+      fontSize: 26,
+      color: '#fde68a',
+      bg: 'rgba(38, 24, 6, 0.86)',
+      borderColor: 'rgba(251, 191, 36, 0.55)',
+      paddingX: 10,
+      paddingY: 5,
+      scale: 0.0086,
+    });
+    root.add(labelS1, labelS2);
+
+    probeLabel = createDynamicPillSprite('P (+2.1 mm · 0.50 λ_n)', {
+      fontSize: 26,
+      color: '#fde68a',
+      bg: 'rgba(24, 16, 6, 0.88)',
+      borderColor: 'rgba(251, 191, 36, 0.65)',
+      paddingX: 12,
+      paddingY: 6,
+      scale: 0.0088,
+    });
+    root.add(probeLabel);
 
     // Floating labels
     labelLaser = createTextSprite('Laser', { fontSize: 32, scale: 0.0105 });
@@ -1136,10 +1961,17 @@ export default {
   update(params) {
     if (!root || !screenObj || !slitObj || !laserObj) return;
     const { wavelength, d, a, D, showEnvelope } = params;
+    const nMedium = Math.max(1.0, Number(params.nMedium) || 1.0);
+    const showProbe = params.showProbe !== undefined ? Boolean(params.showProbe) : true;
+    const probeY = Math.max(-20.0, Math.min(20.0, Number(params.probeY ?? 2.1)));
     const isWhite = params.sourceMode === 'white';
     const isIncoherent = params.coherence === 'incoherent';
-    const refLambdaNm = isWhite ? WHITE_REF_NM : wavelength;
-    const refRgb = wavelengthToRGB(refLambdaNm);
+    const isImmersed = nMedium > 1.005;
+
+    // Color & frequency stay invariant in a medium; effective wavelength shrinks to λ_n = λ₀ / n
+    const refLambda0Nm = isWhite ? WHITE_REF_NM : wavelength;
+    const refLambdaEffNm = refLambda0Nm / nMedium;
+    const refRgb = wavelengthToRGB(refLambda0Nm);
     const rgb = isWhite ? WHITE_BEAM_RGB : refRgb;
     const axisY = BENCH_CONSTANTS.OPTICAL_AXIS_Y;
 
@@ -1175,24 +2007,63 @@ export default {
       labelScreen.position.set(screenX, axisY + 2.38, 0);
     }
 
-    // Update slit decal, viewing screen pattern, wave fan, and synchronized I(y) graph
+    // Update slit decal, viewing screen pattern, wave fan, medium tank, and synchronized I(y) graph
     drawSlitDecal(d, a, rgb, isIncoherent);
-    drawViewingScreen(params, rgb, isWhite, isIncoherent);
-    updateWaveFan(params, rgb, screenX, isWhite, isIncoherent);
-    updateGraph(params, rgb, screenX, isWhite, isIncoherent);
+    drawViewingScreen(params, rgb, isWhite, isIncoherent, nMedium);
+    updateWaveFan(params, rgb, screenX, isWhite, isIncoherent, nMedium, showProbe);
+    updateMediumTank(nMedium, screenX, refLambdaEffNm, isWhite);
+    updateGraph(params, rgb, screenX, isWhite, isIncoherent, nMedium);
 
-    // Compute physical HUD metrics (use 550 nm green reference for fringe spacing in white-light mode)
-    const lambdaM = refLambdaNm * 1e-9;
+    // Compute physical HUD metrics using effective wavelength λ_n = λ₀ / n
+    const lambdaEffM = refLambdaEffNm * 1e-9;
     const dM = d * 1e-3;
     const aM = a * 1e-3;
-    const slopeMmPerM = (lambdaM / dM) * 1000;
-    const fringeSpacingMm = slopeMmPerM * D;
-    const centralMaxMm = (2 * lambdaM * D) / aM * 1000;
+    const slopeMmPerM = (lambdaEffM / dM) * 1000; // λ₀ / (n d) in mm/m
+    const fringeSpacingMm = slopeMmPerM * D;      // Δy = λ₀ D / (n d)
+    const centralMaxMm = (2 * lambdaEffM * D) / aM * 1000;
     const ratio = d / a;
     const nearestInt = Math.round(ratio);
     const isMissingOrder = !isWhite && !isIncoherent && showEnvelope && nearestInt >= 1 && Math.abs(ratio - nearestInt) < 0.08;
 
-    let note = 'Missing orders occur when d / a is an integer.';
+    // Exact path difference & wave superposition metrics at Probe P
+    const yP = probeY * 1e-3;
+    const sinThetaP = yP / Math.hypot(yP, D);
+    const deltaS = dM * sinThetaP;
+    const pathCycles = deltaS / lambdaEffM;
+    const absCycles = Math.abs(pathCycles);
+    const deltaPhi = 2 * Math.PI * pathCycles;
+    const fracToInt = Math.abs(absCycles - Math.round(absCycles));
+    const isConstructive = !isIncoherent && fracToInt <= 0.08;
+    const isDestructive = !isIncoherent && Math.abs(fracToInt - 0.5) <= 0.08;
+    const envP = singleSlitEnvelope(sinThetaP, aM, lambdaEffM);
+    const intensityP = isWhite
+      ? sampleWhiteLightRGB(sinThetaP, yP, D, dM, aM, showEnvelope, isIncoherent, nMedium).lum
+      : isIncoherent
+        ? incoherentDoubleSlitIntensity(yP, D, dM, aM, lambdaEffM)
+        : doubleSlitIntensity(sinThetaP, dM, aM, lambdaEffM, showEnvelope);
+
+    const probeState = {
+      probeY,
+      yP,
+      sinThetaP,
+      deltaS,
+      pathCycles,
+      absCycles,
+      deltaPhi,
+      isConstructive,
+      isDestructive,
+      intensityP,
+      envP,
+      showEnvelope: Boolean(showEnvelope),
+      isIncoherent,
+      isWhite,
+      nMedium,
+      refLambdaEffNm,
+    };
+
+    updateProbe(params, screenX, probeState);
+
+    let note = 'Missing orders occur when d / a is an integer. Drag Probe P along the screen to inspect path difference Δs.';
     if (a > d) {
       note = 'Note: Slit width a exceeds separation d (overlapping apertures in idealised model).';
     } else if (isIncoherent && isWhite) {
@@ -1201,50 +2072,83 @@ export default {
     } else if (isIncoherent) {
       note =
         'A fixed (constant) phase difference Δφ is required for observable Young’s fringes. With incoherent sources, Δφ(t) varies randomly so the interference cross-term ⟨2√(I₁I₂)cosΔφ⟩ averages to 0 — intensities simply add (I₁ + I₂), producing a smooth single-slit-like blob with no bright/dark fringes.';
+    } else if (isImmersed && isWhite) {
+      note = `Immersed in medium n = ${nMedium.toFixed(2)}: every spectral wavelength shrinks to λ_n = λ₀ / n (color/frequency unchanged), compressing rainbow fringe spacing Δy = λ₀D/(nd) by factor 1/n.`;
+    } else if (isImmersed) {
+      note = `Immersed in medium n = ${nMedium.toFixed(2)}: frequency & color stay fixed (${Math.round(wavelength)} nm), while wavelength shrinks to λ_n = λ₀ / n = ${Math.round(refLambdaEffNm)} nm — shrinking fringe spacing Δy = λ₀D/(nd) to ${fringeSpacingMm.toFixed(2)} mm!`;
     } else if (isWhite) {
       note =
         'White light: m = 0 is pure white (all λ in phase). Higher orders disperse into rainbow fringes (violet closer to center, red farther out) before overlapping into pastel white.';
     } else if (isMissingOrder) {
       note = `Missing order active! d / a ≈ ${nearestInt} — interference orders m = ±${nearestInt}, ±${nearestInt * 2}, … vanish under the diffraction minimum.`;
+    } else if (showProbe && isDestructive) {
+      note = `Probe P at y = ${probeY.toFixed(1)} mm has path difference Δs = ${absCycles.toFixed(2)} λ_n — waves S₁ & S₂ arrive out of phase (Δφ ≈ π) and cancel destructively!`;
+    } else if (showProbe && isConstructive) {
+      note = `Probe P at y = ${probeY.toFixed(1)} mm has path difference Δs = ${absCycles.toFixed(2)} λ_n — waves S₁ & S₂ arrive in phase and reinforce constructively!`;
     }
 
     if (uiRef && typeof uiRef.setHUD === 'function') {
+      const hudMetrics = [
+        {
+          label: isIncoherent ? 'Fringe Δy' : isWhite ? 'Δy (550nm ref)' : 'Fringe Δy',
+          value: isIncoherent ? 'None' : `${fringeSpacingMm.toFixed(2)} mm`,
+          tone: isIncoherent ? 'warn' : 'accent',
+        },
+        {
+          label: 'λ_n = λ₀ / n',
+          value: isWhite
+            ? `${Math.round(refLambdaEffNm)} nm (ref)`
+            : `${Math.round(refLambdaEffNm)} nm`,
+          tone: isImmersed ? 'accent' : '',
+        },
+        { label: 'Central Max', value: `${centralMaxMm.toFixed(1)} mm` },
+        {
+          label: 'd / a ratio',
+          value: ratio.toFixed(2),
+          tone: isMissingOrder ? 'warn' : '',
+        },
+        {
+          label: isImmersed ? 'Medium n' : 'D',
+          value: isImmersed ? `${nMedium.toFixed(2)}` : `${D.toFixed(2)} m`,
+          tone: isImmersed ? 'info' : '',
+        },
+      ];
+
+      if (showProbe) {
+        hudMetrics.push({
+          label: 'Probe Δs',
+          value: isIncoherent
+            ? 'Δφ rand'
+            : `${absCycles.toFixed(2)} λ_n`,
+          tone: isConstructive ? 'good' : isDestructive ? 'warn' : 'accent',
+        });
+      }
+
       uiRef.setHUD({
         formulaLatex: isIncoherent
           ? 'I(y) = I_1(y) + I_2(y) \\quad (\\text{cross-term } \\langle 2\\sqrt{I_1 I_2}\\cos\\Delta\\phi\\rangle = 0)'
           : isWhite
-            ? 'I(y) = \\sum_{\\lambda=390}^{690} I_\\lambda(y), \\quad \\Delta y_{\\text{ref}} = \\frac{\\lambda_{550} D}{d}'
-            : 'I(y) = I_0 \\cos^2\\!\\left(\\frac{\\pi d \\sin\\theta}{\\lambda}\\right)\\operatorname{sinc}^2\\!\\left(\\frac{\\pi a \\sin\\theta}{\\lambda}\\right)',
+            ? (isImmersed
+                ? 'I(y) = \\sum_{\\lambda_0=390}^{690} I_{\\lambda_0/n}(y), \\quad \\Delta y_{\\text{ref}} = \\frac{\\lambda_{550} D}{n d}'
+                : 'I(y) = \\sum_{\\lambda=390}^{690} I_\\lambda(y), \\quad \\Delta y_{\\text{ref}} = \\frac{\\lambda_{550} D}{d}')
+            : (isImmersed
+                ? '\\Delta y = \\frac{\\lambda_0 D}{n d}, \\quad \\lambda_n = \\frac{\\lambda_0}{n}, \\quad I = I_0\\cos^2\\!\\left(\\frac{\\pi d\\sin\\theta}{\\lambda_n}\\right)\\operatorname{sinc}^2\\!\\left(\\frac{\\pi a\\sin\\theta}{\\lambda_n}\\right)'
+                : '\\Delta y = \\frac{\\lambda_0 D}{n d}, \\quad I(y) = I_0 \\cos^2\\!\\left(\\frac{\\pi d \\sin\\theta}{\\lambda_n}\\right)\\operatorname{sinc}^2\\!\\left(\\frac{\\pi a \\sin\\theta}{\\lambda_n}\\right)'),
         formulaText: isIncoherent
           ? 'I(y) = I₁(y) + I₂(y)  (cross-term ⟨2√(I₁I₂)cosΔφ⟩ = 0)'
           : isWhite
-            ? 'I(y) = Σ I_λ(y)  (25 samples, 390–690 nm)'
-            : 'I(y) = I₀ cos²(πd sinθ / λ) sinc²(πa sinθ / λ)',
+            ? `I(y) = Σ I_(λ₀/n)(y),  Δy = λ₀D/(nd)  (n = ${nMedium.toFixed(2)})`
+            : `Δy = λ₀D/(nd),  λ_n = λ₀/n  (n = ${nMedium.toFixed(2)})`,
         badge: isIncoherent
           ? { text: 'Incoherent — No Fringes', tone: 'warn' }
-          : isWhite
-            ? { text: 'White Light (25 λ)', tone: 'info' }
-            : showEnvelope
-              ? { text: 'Envelope On', tone: 'info' }
-              : { text: 'Ideal Double Slit', tone: 'good' },
-        metrics: [
-          {
-            label: isIncoherent ? 'Fringe Δy' : isWhite ? 'Δy (550nm ref)' : 'Fringe Δy',
-            value: isIncoherent ? 'None' : `${fringeSpacingMm.toFixed(2)} mm`,
-            tone: isIncoherent ? 'warn' : 'accent',
-          },
-          { label: 'Central Max', value: `${centralMaxMm.toFixed(1)} mm` },
-          {
-            label: 'd / a ratio',
-            value: ratio.toFixed(2),
-            tone: isMissingOrder ? 'warn' : '',
-          },
-          {
-            label: isWhite ? 'Spectrum' : 'λ',
-            value: isWhite ? '390–690 nm' : `${Math.round(wavelength)} nm`,
-          },
-          { label: 'D', value: `${D.toFixed(2)} m` },
-        ],
+          : isImmersed
+            ? { text: `Medium n = ${nMedium.toFixed(2)}`, tone: 'info' }
+            : isWhite
+              ? { text: 'White Light (25 λ)', tone: 'info' }
+              : showEnvelope
+                ? { text: 'Envelope On', tone: 'info' }
+                : { text: 'Ideal Double Slit', tone: 'good' },
+        metrics: hudMetrics,
         note,
       });
     }
@@ -1260,19 +2164,19 @@ export default {
         const yPhys = yMm * 1e-3;
         const sinTheta = yPhys / Math.hypot(yPhys, D);
         const I = isWhite
-          ? sampleWhiteLightRGB(sinTheta, yPhys, D, dM, aM, showEnvelope, isIncoherent).lum
+          ? sampleWhiteLightRGB(sinTheta, yPhys, D, dM, aM, showEnvelope, isIncoherent, nMedium).lum
           : isIncoherent
-            ? incoherentDoubleSlitIntensity(yPhys, D, dM, aM, lambdaM)
-            : doubleSlitIntensity(sinTheta, dM, aM, lambdaM, showEnvelope);
+            ? incoherentDoubleSlitIntensity(yPhys, D, dM, aM, lambdaEffM)
+            : doubleSlitIntensity(sinTheta, dM, aM, lambdaEffM, showEnvelope);
         intensityPts.push({ x: yMm, y: I });
         if (isIncoherent) {
           const Icoh = isWhite
-            ? sampleWhiteLightRGB(sinTheta, yPhys, D, dM, aM, true, false).lum
-            : doubleSlitIntensity(sinTheta, dM, aM, lambdaM, true);
+            ? sampleWhiteLightRGB(sinTheta, yPhys, D, dM, aM, true, false, nMedium).lum
+            : doubleSlitIntensity(sinTheta, dM, aM, lambdaEffM, true);
           coherentRefPts.push({ x: yMm, y: Icoh });
         }
         if (showEnvelope) {
-          envelopePts.push({ x: yMm, y: singleSlitEnvelope(sinTheta, aM, lambdaM) });
+          envelopePts.push({ x: yMm, y: singleSlitEnvelope(sinTheta, aM, lambdaEffM) });
         }
       }
 
@@ -1303,6 +2207,18 @@ export default {
         });
       }
 
+      const mode0Guides = [
+        { x: 0, color: 'rgba(56, 189, 248, 0.45)', dash: [4, 4], label: isIncoherent ? 'y=0' : 'm=0' },
+      ];
+      if (showProbe) {
+        mode0Guides.push({
+          x: probeY,
+          color: 'rgba(251, 191, 36, 0.78)',
+          dash: [3, 3],
+          label: 'P',
+        });
+      }
+
       const rawMaxDy = slopeMmPerM * 3.0 * 1.08;
       const dyStep = rawMaxDy <= 5 ? 1 : rawMaxDy <= 15 ? 2 : rawMaxDy <= 30 ? 5 : 10;
       const dyAxisMax = Math.max(dyStep * 2, Math.ceil(rawMaxDy / dyStep) * dyStep);
@@ -1311,16 +2227,18 @@ export default {
         { x: 3.0, y: slopeMmPerM * 3.0 },
       ];
 
+      const nTag = isImmersed ? ` · n = ${nMedium.toFixed(2)} (λ_n = ${Math.round(refLambdaEffNm)} nm)` : '';
+
       uiRef.setGraph({
         modes: [
           {
             tabLabel: 'I(y) vs y',
             title: isIncoherent ? 'Incoherent Intensity I₁(y) + I₂(y)' : 'Intensity Profile I(y)',
             subtitle: isIncoherent
-              ? `${isWhite ? 'White light (390–690 nm)' : `λ = ${Math.round(wavelength)} nm`} · smooth sum (dashed = coherent ref)`
+              ? `${isWhite ? 'White light (390–690 nm)' : `λ₀ = ${Math.round(wavelength)} nm`}${nTag} · smooth sum (dashed = coherent ref)`
               : isWhite
-                ? 'White light luminance (390–690 nm) · sinc² ref 550 nm'
-                : `λ = ${Math.round(wavelength)} nm · d = ${d.toFixed(2)} mm · D = ${D.toFixed(2)} m`,
+                ? `White light luminance (390–690 nm)${nTag}`
+                : `λ₀ = ${Math.round(wavelength)} nm${nTag} · d = ${d.toFixed(2)} mm · D = ${D.toFixed(2)} m`,
             xMin: -25,
             xMax: 25,
             yMin: 0,
@@ -1331,12 +2249,15 @@ export default {
             yLabel: 'Normalized Intensity I / I₀',
             formatX: (v) => (Math.abs(v) < 1e-6 ? '0' : v > 0 ? `+${v.toFixed(0)}` : v.toFixed(0)),
             formatY: (v) => v.toFixed(2),
-            guides: [{ x: 0, color: 'rgba(56, 189, 248, 0.45)', dash: [4, 4], label: isIncoherent ? 'y=0' : 'm=0' }],
+            guides: mode0Guides,
             series: mode0Series,
+            currentPoint: showProbe
+              ? { x: probeY, y: intensityP, color: '#fbbf24' }
+              : undefined,
             badgeText: isIncoherent
               ? 'No fringes · dashed = coherent'
               : isWhite
-                ? '25 λ sum · m=0 white'
+                ? `25 λ sum · Δy_ref = ${fringeSpacingMm.toFixed(2)} mm`
                 : `Δy = ${fringeSpacingMm.toFixed(2)} mm`,
           },
           {
@@ -1345,8 +2266,8 @@ export default {
             subtitle: isIncoherent
               ? 'Coherent reference only — incoherent sources produce no fringes'
               : isWhite
-                ? 'Linear check (550 nm green ref): Δy = (λ/d)D'
-                : `Linear check (λ = ${Math.round(wavelength)} nm): Δy = (λ/d)D`,
+                ? `Linear check (550 nm ref, n = ${nMedium.toFixed(2)}): Δy = (λ₀/nd)D`
+                : `Linear check (λ₀ = ${Math.round(wavelength)} nm, n = ${nMedium.toFixed(2)}): Δy = (λ₀/nd)D`,
             xMin: 0.5,
             xMax: 3.0,
             yMin: 0,
@@ -1373,15 +2294,60 @@ export default {
                   color: refRgb.hexString,
                 },
             badgeText: isIncoherent
-              ? `No fringes (coh ref λ/d = ${slopeMmPerM.toFixed(2)})`
-              : `slope λ/d = ${slopeMmPerM.toFixed(2)} mm/m`,
+              ? `No fringes (coh ref λ₀/nd = ${slopeMmPerM.toFixed(2)})`
+              : `slope λ₀/(nd) = ${slopeMmPerM.toFixed(2)} mm/m`,
           },
         ],
       });
     }
   },
 
+  tick(elapsed, dt) {
+    if (!root || !lastShowProbe) return;
+    waveAnimPhase = (waveAnimPhase + dt * 4.2) % (Math.PI * 200);
+
+    // Subtle pulsing halo on the 3D Probe Pin P to invite direct clicking/dragging
+    const pulse = 1 + 0.12 * Math.sin(elapsed * 4.4);
+    if (probeHaloRing) probeHaloRing.scale.setScalar(pulse);
+    if (probeTopRing) probeTopRing.scale.setScalar(pulse);
+
+    // Smooth real-time traveling wave animation in the Superposition Preview window
+    if (previewCanvasCtx && lastProbeState) {
+      drawWaveSuperposition(previewCanvasCtx, previewCanvasW, previewCanvasH, lastProbeState, waveAnimPhase);
+    }
+  },
+
+  getDragHandles() {
+    if (!root || !probeDragMesh || !lastShowProbe) return [];
+    return [
+      {
+        id: 'probeP',
+        object: probeDragMesh,
+        mesh: probeDragMesh,
+        axis: 'z',
+        plane: 'xz',
+        cursor: 'grab',
+        label: 'Drag Screen Probe P',
+      },
+    ];
+  },
+
+  onDrag(id, worldPos) {
+    if (!root || id !== 'probeP' || !lastShowProbe || worldPos == null) return null;
+    const zVal = typeof worldPos === 'number' ? worldPos : worldPos.z;
+    if (!Number.isFinite(zVal)) return null;
+    const rawProbeMm = (zVal / SCREEN_HALF_W) * (Y_PHYS_MAX * 1000);
+    const nextProbeY = Math.max(-20.0, Math.min(20.0, Math.round(rawProbeMm * 10) / 10));
+    if (uiRef && typeof uiRef.setParams === 'function') {
+      uiRef.setParams({ probeY: nextProbeY });
+    }
+    return { probeY: nextProbeY };
+  },
+
   dispose(scene) {
+    if (uiRef && typeof uiRef.setImagePreview === 'function') {
+      uiRef.setImagePreview(null);
+    }
     if (root) {
       scene.remove(root);
       disposeObject3D(root);
@@ -1423,6 +2389,28 @@ export default {
     graphEnvelopeLine = null;
     graphBaseLine = null;
     graphCenterLine = null;
+    probeGraphDot = null;
+    probeGraphConnector = null;
+    mediumTankGroup = null;
+    mediumVolumeMesh = null;
+    mediumEdgesLine = null;
+    mediumTopMesh = null;
+    mediumLabel = null;
+    probeGroup = null;
+    probeHaloRing = null;
+    probeTopRing = null;
+    probeDragMesh = null;
+    probeLabel = null;
+    probeRay1Dash = null;
+    probeRay1Glow = null;
+    probeRay2Dash = null;
+    probeRay2Glow = null;
+    labelS1 = null;
+    labelS2 = null;
+    previewCanvasCtx = null;
+    lastProbeState = null;
+    lastShowProbe = true;
+    waveAnimPhase = 0;
     labelLaser = null;
     labelSlit = null;
     labelScreen = null;

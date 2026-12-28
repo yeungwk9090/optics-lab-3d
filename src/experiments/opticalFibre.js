@@ -26,6 +26,12 @@ const MAX_RAYS_PER_TRACE = 32;
 const WHITE_SAMPLE_COUNT = 7;
 const ARC_SEGMENTS = 28;
 const FIBRE_CRADLE_HALF_SPAN = 3.2;
+const C_M_PER_S = 299792458;
+const NS_PER_KM_VACUUM = 1e12 / C_M_PER_S; // 3335.641 ns/km
+const GRIN_TUBE_SEGS = 96;
+const GRIN_TUBE_RADIAL = 8;
+const PULSE_AXIAL_DURATION = 3.2; // seconds for 0° axial pulse across FIBRE_LEN
+const PULSE_POST_HOLD = 0.55; // pause/fade beat before simultaneous relaunch
 
 // Module-scoped state for clean update & disposal
 let root = null;
@@ -39,8 +45,10 @@ let builtBendAngle = null;
 let coreGlassMat = null;
 let coreSlabMat = null;
 let coreEdgeMat = null;
+let glowRibbonMat = null;
 let cladMat = null;
 let cladEdgeMat = null;
+let grinGradientTex = null;
 
 // Surrounding medium visual cue (shown when n0 > 1.02)
 let mediumGroup = null;
@@ -67,8 +75,24 @@ let thetaCArc = null;
 
 // Ray & bounce-dot pools
 let rayPool = [];
+let grinRayPool = [];
 let hitDotPool = [];
 let exitRayPool = [];
+
+// Modal pulse dispersion race visuals & animation state
+let pulseRaceGroup = null;
+let axialRefLine = null;
+let emeraldPulse = null;
+let amberPulse = null;
+let emeraldFinishRing = null;
+let amberFinishRing = null;
+let pulseGapLine = null;
+let pulseRaceLabel = null;
+let pulseRaceState = null;
+let pulseClock = 0;
+let lastTickElapsed = null;
+let prevShowPulseRace = false;
+let prevIndexProfile = null;
 
 // Floating labels
 let coreLabel = null;
@@ -282,14 +306,18 @@ function buildSweptArcSurface(rho, phiMax, Rc, yBase, segArc = 56, segProf = 18,
 
 /**
  * Flat horizontal annular ribbon lying on y = const, swept along the arc.
+ * Includes clean UVs (u along arc, v = 0 at rInner to v = 1 at rOuter) for GRIN radial gradients.
  */
 function buildSweptArcRibbon(rInner, rOuter, phiMax, Rc, y, segArc = 56) {
   const positions = new Float32Array((segArc + 1) * 2 * 3);
+  const uvs = new Float32Array((segArc + 1) * 2 * 2);
   const indices = [];
 
   let p = 0;
+  let uvIdx = 0;
   for (let i = 0; i <= segArc; i += 1) {
-    const alpha = (i / segArc) * phiMax;
+    const u = i / segArc;
+    const alpha = u * phiMax;
     const sinA = Math.sin(alpha);
     const cosA = Math.cos(alpha);
 
@@ -297,11 +325,17 @@ function buildSweptArcRibbon(rInner, rOuter, phiMax, Rc, y, segArc = 56) {
     positions[p + 1] = y;
     positions[p + 2] = Rc - rInner * cosA;
     p += 3;
+    uvs[uvIdx] = u;
+    uvs[uvIdx + 1] = 0;
+    uvIdx += 2;
 
     positions[p] = ENTRY_X + rOuter * sinA;
     positions[p + 1] = y;
     positions[p + 2] = Rc - rOuter * cosA;
     p += 3;
+    uvs[uvIdx] = u;
+    uvs[uvIdx + 1] = 1;
+    uvIdx += 2;
   }
 
   for (let i = 0; i < segArc; i += 1) {
@@ -314,6 +348,7 @@ function buildSweptArcRibbon(rInner, rOuter, phiMax, Rc, y, segArc = 56) {
 
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geom.setIndex(indices);
   geom.computeVertexNormals();
   return geom;
@@ -426,6 +461,8 @@ function buildHalfRingCap(rInner, rOuter, alpha, Rc, yBase, segProf = 28, revers
  */
 function buildCutawayFibre(coreDia, nCore, bendAngle = 0) {
   if (fibreGroup) {
+    // Detach shared procedural GRIN texture before disposal so it stays reusable across rebuilds
+    if (coreSlabMat) coreSlabMat.map = null;
     root.remove(fibreGroup);
     disposeObject3D(fibreGroup);
     fibreGroup = null;
@@ -518,7 +555,7 @@ function buildCutawayFibre(coreDia, nCore, bendAngle = 0) {
     metalness: 0.88,
   });
 
-  const glowRibbonMat = new THREE.MeshBasicMaterial({
+  glowRibbonMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
     opacity: 0.28,
@@ -1256,15 +1293,748 @@ function traceBentOpticalFibre(theta0Deg, n0, nCore, nClad, coreRadius, fibreLen
 }
 
 /**
- * Unified solver switching cleanly between straight fibre and exact bent ray-circle trace.
+ * Compute modal pulse dispersion lag Δt/L (in ns/km) between the active θ_core ray
+ * and the 0° axial ray:
+ *  - Step-Index: Δt/L = (n_core / c) · (sec θ_core − 1)
+ *  - Parabolic GRIN: Δt/L = (n_core / c) · [½(sec θ_core + cos θ_core) − 1]
+ *                        = (n_core / c) · (1 − cos θ_core)² / (2 cos θ_core)  [~ O(Δ²)]
  */
-function solveFibreRay(theta0Deg, n0, nCore, nClad, coreRadius, fibreLen, bendAngleDeg) {
+function computeModalPulseLagNsPerKm(indexProfile, nCore, nClad, thetaCore, isGuided) {
+  if (!isGuided || nCore <= nClad) return null;
+  const cosC = Math.max(1e-6, Math.cos(thetaCore));
+  if (indexProfile === 'grin') {
+    const oneMinusCos = 1 - cosC;
+    return nCore * NS_PER_KM_VACUUM * ((oneMinusCos * oneMinusCos) / (2 * cosC));
+  }
+  return nCore * NS_PER_KM_VACUUM * (1 / cosC - 1);
+}
+
+function formatPulseLag(lagNsPerKm) {
+  if (lagNsPerKm === null || !Number.isFinite(lagNsPerKm)) return 'Leaked';
+  if (lagNsPerKm < 0.005) return '0.0 ns/km';
+  if (lagNsPerKm < 1.0) return `${lagNsPerKm.toFixed(2)} ns/km`;
+  return `${lagNsPerKm.toFixed(1)} ns/km`;
+}
+
+/**
+ * Procedural radial parabolic index gradient texture for GRIN cutaway core slab.
+ * Maps v ∈ [0, 1] (r/a = 2v − 1 ∈ [−1, +1]) using f(r) = 1 − (r/a)² so the high-n
+ * center axis glows luminous cyan-white and fades smoothly into cladding violet at |r| = a.
+ */
+function createGrinRadialTexture() {
+  const w = 16;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+
+  for (let y = 0; y < h; y += 1) {
+    const v = y / (h - 1);
+    const u = 2 * v - 1; // r / a in [-1, 1]
+    const f = Math.max(0, 1 - u * u); // exact parabolic index-squared profile
+
+    let r;
+    let g;
+    let b;
+    let a;
+    if (f >= 0.55) {
+      const t = Math.pow((f - 0.55) / 0.45, 1.1);
+      r = Math.round(56 + (204 - 56) * t);
+      g = Math.round(189 + (246 - 189) * t);
+      b = Math.round(248 + (255 - 248) * t);
+      a = 0.36 + (0.62 - 0.36) * t;
+    } else {
+      const t = f / 0.55;
+      r = Math.round(109 + (56 - 109) * t);
+      g = Math.round(40 + (189 - 40) * t);
+      b = Math.round(217 + (248 - 217) * t);
+      a = 0.24 + (0.36 - 0.24) * t;
+    }
+    ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
+    ctx.fillRect(0, y, w, 1);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Reusable zero-GC smooth swept circular laser tube along an arbitrary XZ polyline.
+ * Renders continuous sinusoidal GRIN curves with the same bright core + additive halo
+ * aesthetic as createLaserRay, with zero sharp segments or facets.
+ */
+function createSmoothCurveRay(color = 0x38bdf8, coreRadius = 0.032, haloRadius = 0.088) {
+  const group = new THREE.Group();
+  const ringStride = GRIN_TUBE_RADIAL + 1;
+  const vertCount = (GRIN_TUBE_SEGS + 1) * ringStride;
+
+  const indices = [];
+  for (let i = 0; i < GRIN_TUBE_SEGS; i += 1) {
+    for (let j = 0; j < GRIN_TUBE_RADIAL; j += 1) {
+      const a = i * ringStride + j;
+      const b = (i + 1) * ringStride + j;
+      const c = i * ringStride + (j + 1);
+      const d = (i + 1) * ringStride + (j + 1);
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+
+  const makeTubeGeom = () => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(vertCount * 3), 3));
+    g.setIndex(indices);
+    return g;
+  };
+
+  const coreGeom = makeTubeGeom();
+  const haloGeom = makeTubeGeom();
+
+  const coreMat = new THREE.MeshBasicMaterial({
+    color,
+    transparent: true,
+    opacity: 0.96,
+    toneMapped: false,
+  });
+  const haloMat = new THREE.MeshBasicMaterial({
+    color,
+    transparent: true,
+    opacity: 0.24,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+
+  const coreMesh = new THREE.Mesh(coreGeom, coreMat);
+  const haloMesh = new THREE.Mesh(haloGeom, haloMat);
+  coreMesh.renderOrder = 14;
+  haloMesh.renderOrder = 13;
+  coreMesh.frustumCulled = false;
+  haloMesh.frustumCulled = false;
+  group.add(haloMesh, coreMesh);
+
+  // Precomputed unit circle offsets
+  const cosLUT = new Float32Array(ringStride);
+  const sinLUT = new Float32Array(ringStride);
+  for (let j = 0; j <= GRIN_TUBE_RADIAL; j += 1) {
+    const ang = (j / GRIN_TUBE_RADIAL) * Math.PI * 2;
+    cosLUT[j] = Math.cos(ang);
+    sinLUT[j] = Math.sin(ang);
+  }
+
+  const sampledX = new Float32Array(GRIN_TUBE_SEGS + 1);
+  const sampledZ = new Float32Array(GRIN_TUBE_SEGS + 1);
+
+  group.setCurve = (pts, axisY, opacity = 1.0, hexColor = null) => {
+    if (!pts || pts.length < 2 || opacity <= 0.01) {
+      group.visible = false;
+      return;
+    }
+
+    // Build cumulative arc length along input polyline
+    const nIn = pts.length;
+    const cumLen = new Float32Array(nIn);
+    cumLen[0] = 0;
+    for (let i = 1; i < nIn; i += 1) {
+      cumLen[i] = cumLen[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+    }
+    const totalLen = cumLen[nIn - 1];
+    if (totalLen < 1e-4) {
+      group.visible = false;
+      return;
+    }
+
+    // Resample uniformly into GRIN_TUBE_SEGS + 1 points
+    let segIdx = 0;
+    for (let i = 0; i <= GRIN_TUBE_SEGS; i += 1) {
+      const targetS = (i / GRIN_TUBE_SEGS) * totalLen;
+      while (segIdx < nIn - 2 && cumLen[segIdx + 1] < targetS) {
+        segIdx += 1;
+      }
+      const s0 = cumLen[segIdx];
+      const s1 = cumLen[segIdx + 1];
+      const frac = s1 > s0 + 1e-9 ? (targetS - s0) / (s1 - s0) : 0;
+      sampledX[i] = pts[segIdx].x + (pts[segIdx + 1].x - pts[segIdx].x) * frac;
+      sampledZ[i] = pts[segIdx].z + (pts[segIdx + 1].z - pts[segIdx].z) * frac;
+    }
+
+    const corePos = coreGeom.attributes.position.array;
+    const haloPos = haloGeom.attributes.position.array;
+
+    for (let i = 0; i <= GRIN_TUBE_SEGS; i += 1) {
+      const iPrev = Math.max(0, i - 1);
+      const iNext = Math.min(GRIN_TUBE_SEGS, i + 1);
+      let tx = sampledX[iNext] - sampledX[iPrev];
+      let tz = sampledZ[iNext] - sampledZ[iPrev];
+      const tLen = Math.hypot(tx, tz) || 1;
+      tx /= tLen;
+      tz /= tLen;
+
+      // Horizontal perpendicular normal in XZ plane
+      const nx = -tz;
+      const nz = tx;
+      const cx = sampledX[i];
+      const cz = sampledZ[i];
+
+      for (let j = 0; j <= GRIN_TUBE_RADIAL; j += 1) {
+        const c = cosLUT[j];
+        const s = sinLUT[j];
+        const base = (i * ringStride + j) * 3;
+
+        corePos[base] = cx + nx * coreRadius * c;
+        corePos[base + 1] = axisY + coreRadius * s;
+        corePos[base + 2] = cz + nz * coreRadius * c;
+
+        haloPos[base] = cx + nx * haloRadius * c;
+        haloPos[base + 1] = axisY + haloRadius * s;
+        haloPos[base + 2] = cz + nz * haloRadius * c;
+      }
+    }
+
+    coreGeom.attributes.position.needsUpdate = true;
+    haloGeom.attributes.position.needsUpdate = true;
+    coreMat.opacity = Math.min(1, 0.96 * opacity);
+    haloMat.opacity = Math.min(0.45, 0.26 * opacity);
+    if (hexColor !== null) {
+      coreMat.color.set(hexColor);
+      haloMat.color.set(hexColor);
+    }
+    group.visible = true;
+  };
+
+  group.visible = false;
+  return group;
+}
+
+/**
+ * Glowing directional Gaussian light-pulse wavepacket for the Modal Pulse Dispersion Race.
+ */
+function createPulsePacket(coreHex, glowHex, ringHex, renderOrderBase = 20) {
+  const group = new THREE.Group();
+
+  const outerMat = new THREE.MeshBasicMaterial({
+    color: glowHex,
+    transparent: true,
+    opacity: 0.26,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const outer = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), outerMat);
+  outer.scale.set(0.46, 0.22, 0.22);
+  outer.renderOrder = renderOrderBase;
+
+  const midMat = new THREE.MeshBasicMaterial({
+    color: glowHex,
+    transparent: true,
+    opacity: 0.62,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const mid = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), midMat);
+  mid.scale.set(0.29, 0.14, 0.14);
+  mid.renderOrder = renderOrderBase + 1;
+
+  const coreMat = new THREE.MeshBasicMaterial({
+    color: coreHex,
+    transparent: true,
+    opacity: 0.98,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const core = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 12), coreMat);
+  core.scale.set(0.16, 0.085, 0.085);
+  core.renderOrder = renderOrderBase + 2;
+
+  const ringGeom = new THREE.RingGeometry(0.135, 0.195, 24);
+  ringGeom.rotateX(-Math.PI / 2);
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: ringHex,
+    transparent: true,
+    opacity: 0.9,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const ring = new THREE.Mesh(ringGeom, ringMat);
+  ring.position.y = 0.035;
+  ring.renderOrder = renderOrderBase + 3;
+
+  group.add(outer, mid, core, ring);
+  group.userData.setPose = (x, y, z, dirX, dirZ, opacity = 1.0, scale = 1.0) => {
+    if (opacity <= 0.015) {
+      group.visible = false;
+      return;
+    }
+    group.visible = true;
+    group.position.set(x, y, z);
+    group.rotation.set(0, -Math.atan2(dirZ, dirX), 0);
+    group.scale.setScalar(scale);
+    outerMat.opacity = 0.26 * opacity;
+    midMat.opacity = 0.62 * opacity;
+    coreMat.opacity = 0.98 * opacity;
+    ringMat.opacity = 0.88 * opacity;
+  };
+  group.visible = false;
+  return group;
+}
+
+/**
+ * Expanding exit-plane finish-line arrival ring flashed when a pulse exits the fibre.
+ */
+function createArrivalRing(hex, renderOrder = 22) {
+  const geom = new THREE.RingGeometry(0.12, 0.185, 28);
+  geom.rotateX(-Math.PI / 2);
+  const mat = new THREE.MeshBasicMaterial({
+    color: hex,
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.renderOrder = renderOrder;
+  mesh.visible = false;
+  mesh.userData.setFlash = (x, y, z, ageSec, duration = 0.55) => {
+    if (ageSec < 0 || ageSec > duration) {
+      mesh.visible = false;
+      return;
+    }
+    const u = ageSec / duration;
+    mesh.visible = true;
+    mesh.position.set(x, y + 0.04, z);
+    mesh.scale.setScalar(0.55 + u * 2.5);
+    mat.opacity = (1 - u) * (1 - u) * 0.92;
+  };
+  return mesh;
+}
+
+/**
+ * Exact parabolic Graded-Index (GRIN) optical fibre ray tracer:
+ *   n(r) = n_core · √(1 − 2Δ (r/a)²),   Δ = (n_core² − n_clad²) / (2 n_core²)
+ *
+ * - Straight fibre (bendAngle < 0.5°): exact analytical sinusoid z(x) = A sin(Ω x)
+ *   and exact closed-form optical path length OPL(x) = ∫ n(r) ds.
+ * - Bent fibre (bendAngle ≥ 0.5°): exact 2D eikonal RK4 integration
+ *   d²r/dτ² = ½∇(n²) around the circular arc centerline of radius Rc = L / Φ,
+ *   producing continuous sinusoidal oscillation following the curved centerline
+ *   and exact Bouguer-invariant macrobending loss when |R − Rc| reaches coreRadius.
+ */
+function traceGrinOpticalFibre(theta0Deg, n0, nCore, nClad, coreRadius, fibreLen, bendAngleDeg) {
+  const canGuide = nCore > nClad;
+  const delta = canGuide ? (nCore * nCore - nClad * nClad) / (2 * nCore * nCore) : 0;
+  const criticalAngle = canGuide ? Math.asin(nClad / nCore) : null;
+  const na = canGuide ? Math.sqrt(nCore * nCore - nClad * nClad) : 0;
+  const sinMax = n0 > 0 ? na / n0 : 0;
+  const acceptanceAngle = sinMax >= 1 ? Math.PI / 2 : canGuide ? Math.asin(sinMax) : 0;
+
+  const theta0 = degToRad(theta0Deg);
+  const sinCore = (n0 / nCore) * Math.sin(theta0);
+  const entersCore = Math.abs(sinCore) < 1;
+  const thetaCore = entersCore ? Math.asin(sinCore) : Math.PI / 2;
+
+  const isBent = bendAngleDeg >= 0.5;
+  const phiMax = isBent ? degToRad(bendAngleDeg) : 0;
+  const Rc = isBent ? fibreLen / phiMax : Infinity;
+  const exitNormalOut = isBent
+    ? { x: Math.cos(phiMax), z: Math.sin(phiMax) }
+    : { x: 1, z: 0 };
+
+  // Bouguer-invariant effective minimum wall incidence angle (crosses θc at exact macrobend loss)
+  const sinEffWall = isBent
+    ? Math.min(1, Math.max(0, (Rc * Math.cos(thetaCore)) / (Rc + coreRadius)))
+    : Math.max(0, Math.cos(thetaCore));
+  const effMinWallIncidence = Math.asin(sinEffWall);
+
+  if (!entersCore) {
+    return {
+      profile: 'grin',
+      canGuide,
+      delta,
+      na,
+      criticalAngle,
+      acceptanceAngle,
+      theta0,
+      thetaCore,
+      wallIncidence: 0,
+      minWallIncidence: 0,
+      isGuided: false,
+      bounces: 0,
+      turns: 0,
+      segments: [],
+      curvePoints: [],
+      leakSegment: null,
+      Rc,
+      exitPos: null,
+      exitDir: null,
+      exitIndex: nCore,
+      exitNormalOut,
+      transmittance: 0,
+    };
+  }
+
+  // Invalid profile (n_core <= n_clad): no restoring gradient; reuse step-index leak trace
+  if (!canGuide) {
+    const fallback = isBent
+      ? traceBentOpticalFibre(theta0Deg, n0, nCore, nClad, coreRadius, fibreLen, bendAngleDeg)
+      : opticalFibreSolve(theta0Deg, n0, nCore, nClad, coreRadius, fibreLen);
+    const curvePoints = [];
+    let leakSegment = null;
+    let opl = 0;
+    for (const seg of fallback.segments) {
+      if (seg.isExitLeak) {
+        leakSegment = { x1: seg.x1, z1: seg.y1, x2: seg.x2, z2: seg.y2 };
+      } else {
+        if (curvePoints.length === 0) {
+          curvePoints.push({ x: seg.x1, z: seg.y1, opl: 0, nLocal: nCore });
+        }
+        opl += nCore * Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1);
+        curvePoints.push({ x: seg.x2, z: seg.y2, opl, nLocal: nCore });
+      }
+    }
+    return {
+      ...fallback,
+      profile: 'grin',
+      delta: 0,
+      minWallIncidence: fallback.minWallIncidence ?? fallback.wallIncidence,
+      turns: 0,
+      curvePoints,
+      leakSegment,
+      Rc,
+      exitPos: null,
+      exitDir: null,
+      exitIndex: nCore,
+      exitNormalOut,
+    };
+  }
+
+  // ── Straight GRIN Fibre (exact analytical harmonic solution) ──
+  if (!isBent) {
+    const cosC = Math.cos(thetaCore);
+    const sinC = Math.sin(thetaCore);
+
+    if (Math.abs(sinC) < 1e-5) {
+      const curvePoints = [];
+      const steps = 48;
+      for (let i = 0; i <= steps; i += 1) {
+        const x = (i / steps) * fibreLen;
+        curvePoints.push({ x, z: 0, opl: nCore * x, nLocal: nCore });
+      }
+      return {
+        profile: 'grin',
+        canGuide: true,
+        delta,
+        na,
+        criticalAngle,
+        acceptanceAngle,
+        theta0,
+        thetaCore,
+        wallIncidence: Math.PI / 2,
+        minWallIncidence: Math.PI / 2,
+        isGuided: true,
+        bounces: 0,
+        turns: 0,
+        segments: [],
+        curvePoints,
+        leakSegment: null,
+        Rc: Infinity,
+        exitPos: { x: fibreLen, z: 0 },
+        exitDir: { x: 1, z: 0 },
+        exitIndex: nCore,
+        exitNormalOut,
+        transmittance: 0.96,
+      };
+    }
+
+    const sqrt2Delta = Math.sqrt(2 * delta);
+    const omega = sqrt2Delta / (coreRadius * cosC);
+    const amp = coreRadius * (sinC / sqrt2Delta);
+    const withinCone = amp <= coreRadius + 1e-6;
+    const xHit = withinCone ? Infinity : Math.asin(Math.min(1, coreRadius / amp)) / omega;
+    const hitsWallBeforeExit = !withinCone && xHit < fibreLen - 1e-5;
+    const xEnd = hitsWallBeforeExit ? xHit : fibreLen;
+
+    const sampleCount = 96;
+    const curvePoints = [];
+    for (let i = 0; i <= sampleCount; i += 1) {
+      const x = (i / sampleCount) * xEnd;
+      const z = amp * Math.sin(omega * x);
+      const u = Math.min(1, Math.abs(z) / coreRadius);
+      const nLocal = nCore * Math.sqrt(Math.max(0, 1 - 2 * delta * u * u));
+      const opl =
+        (nCore / cosC) *
+        (x * (1 - 0.5 * sinC * sinC) + ((sinC * sinC) / (4 * omega)) * Math.sin(2 * omega * x));
+      curvePoints.push({ x, z, opl, nLocal });
+    }
+
+    const turns = Math.max(0, Math.floor((omega * xEnd + Math.PI / 2) / Math.PI));
+    const dzdx = amp * omega * Math.cos(omega * xEnd);
+    const invNorm = 1 / Math.hypot(1, dzdx);
+    const endDir = { x: invNorm, z: dzdx * invNorm };
+
+    let leakSegment = null;
+    let exitPos = null;
+    let exitDir = null;
+    let exitIndex = nCore;
+
+    if (hitsWallBeforeExit) {
+      const cosOut = Math.max(0.22, Math.abs(endDir.z));
+      const leakLen = Math.min(3.8, Math.max(1.5, (CLAD_THICKNESS + BUFFER_THICKNESS + 1.05) / cosOut));
+      const zWall = Math.sign(sinC) * coreRadius;
+      leakSegment = {
+        x1: xHit,
+        z1: zWall,
+        x2: xHit + endDir.x * leakLen,
+        z2: zWall + endDir.z * leakLen,
+      };
+    } else {
+      const lastPt = curvePoints[curvePoints.length - 1];
+      exitPos = { x: lastPt.x, z: lastPt.z };
+      exitDir = endDir;
+      exitIndex = lastPt.nLocal;
+    }
+
+    return {
+      profile: 'grin',
+      canGuide: true,
+      delta,
+      na,
+      criticalAngle,
+      acceptanceAngle,
+      theta0,
+      thetaCore,
+      wallIncidence: effMinWallIncidence,
+      minWallIncidence: effMinWallIncidence,
+      isGuided: withinCone,
+      bounces: turns,
+      turns,
+      segments: [],
+      curvePoints,
+      leakSegment,
+      Rc: Infinity,
+      exitPos,
+      exitDir,
+      exitIndex,
+      exitNormalOut,
+      transmittance: withinCone ? 0.96 : 0.08,
+    };
+  }
+
+  // ── Bent GRIN Fibre (exact 2D eikonal RK4 around curved centerline radius Rc) ──
+  const k2 = (nCore * nCore - nClad * nClad) / (coreRadius * coreRadius);
+  const dtau = fibreLen / (150 * nCore);
+  const maxSteps = 440;
+
+  let x = 0;
+  let z = 0;
+  let px = nCore * Math.cos(thetaCore);
+  let pz = nCore * Math.sin(thetaCore);
+  let opl = 0;
+  let alpha = 0;
+
+  const accel = (rx, rz) => {
+    const dx = rx;
+    const dz = rz - Rc;
+    const R = Math.hypot(dx, dz) || 1;
+    const f = (-k2 * (R - Rc)) / R;
+    return [f * dx, f * dz];
+  };
+
+  const nSqAt = (rx, rz) => {
+    const u = Math.hypot(rx, rz - Rc) - Rc;
+    return Math.max(nClad * nClad, nCore * nCore - k2 * u * u);
+  };
+
+  const curvePoints = [{ x: 0, z: 0, opl: 0, nLocal: nCore }];
+  let leakSegment = null;
+  let reachedExit = false;
+  let leaked = false;
+  let exitPos = null;
+  let exitDir = null;
+  let exitIndex = nCore;
+  let turns = 0;
+  let prevRadialVel = (px * x + pz * (z - Rc)) / Rc;
+
+  const rk4Step = (sx, sz, spx, spz, h) => {
+    const [ax1, az1] = accel(sx, sz);
+    const x2 = sx + 0.5 * h * spx;
+    const z2 = sz + 0.5 * h * spz;
+    const px2 = spx + 0.5 * h * ax1;
+    const pz2 = spz + 0.5 * h * az1;
+    const [ax2, az2] = accel(x2, z2);
+
+    const x3 = sx + 0.5 * h * px2;
+    const z3 = sz + 0.5 * h * pz2;
+    const px3 = spx + 0.5 * h * ax2;
+    const pz3 = spz + 0.5 * h * az2;
+    const [ax3, az3] = accel(x3, z3);
+
+    const x4 = sx + h * px3;
+    const z4 = sz + h * pz3;
+    const px4 = spx + h * ax3;
+    const pz4 = spz + h * az3;
+    const [ax4, az4] = accel(x4, z4);
+
+    const nx = sx + (h / 6) * (spx + 2 * px2 + 2 * px3 + px4);
+    const nz = sz + (h / 6) * (spz + 2 * pz2 + 2 * pz3 + pz4);
+    const npx = spx + (h / 6) * (ax1 + 2 * ax2 + 2 * ax3 + ax4);
+    const npz = spz + (h / 6) * (az1 + 2 * az2 + 2 * az3 + az4);
+    const dOpl = ((nSqAt(sx, sz) + 4 * nSqAt(0.5 * (sx + nx), 0.5 * (sz + nz)) + nSqAt(nx, nz)) / 6) * h;
+    return { nx, nz, npx, npz, dOpl };
+  };
+
+  for (let step = 0; step < maxSteps; step += 1) {
+    const { nx, nz, npx, npz, dOpl } = rk4Step(x, z, px, pz, dtau);
+    const R1 = Math.hypot(nx, nz - Rc);
+    const u1 = R1 - Rc;
+    const nAlpha = Math.atan2(nx, Rc - nz);
+
+    if (nAlpha < -0.15) {
+      leaked = true;
+      break;
+    }
+
+    // Check core-cladding wall escape before exit plane
+    if (Math.abs(u1) > coreRadius) {
+      let lo = 0;
+      let hi = dtau;
+      let best = { nx, nz, npx, npz, dOpl };
+      for (let b = 0; b < 6; b += 1) {
+        const mid = 0.5 * (lo + hi);
+        const cand = rk4Step(x, z, px, pz, mid);
+        const uMid = Math.hypot(cand.nx, cand.nz - Rc) - Rc;
+        if (Math.abs(uMid) > coreRadius) {
+          hi = mid;
+          best = cand;
+        } else {
+          lo = mid;
+        }
+      }
+      const hitAlpha = Math.atan2(best.nx, Rc - best.nz);
+      if (hitAlpha <= phiMax + 1e-4) {
+        const oplHit = opl + best.dOpl;
+        curvePoints.push({ x: best.nx, z: best.nz, opl: oplHit, nLocal: nClad });
+        const pLen = Math.hypot(best.npx, best.npz) || 1;
+        const ldx = best.npx / pLen;
+        const ldz = best.npz / pLen;
+        const rOutVecX = best.nx / (Math.hypot(best.nx, best.nz - Rc) || 1);
+        const rOutVecZ = (best.nz - Rc) / (Math.hypot(best.nx, best.nz - Rc) || 1);
+        const cosOut = Math.max(0.24, Math.abs(ldx * rOutVecX + ldz * rOutVecZ));
+        const leakLen = Math.min(3.6, Math.max(1.5, (CLAD_THICKNESS + BUFFER_THICKNESS) / cosOut + 1.1));
+        leakSegment = {
+          x1: best.nx,
+          z1: best.nz,
+          x2: best.nx + ldx * leakLen,
+          z2: best.nz + ldz * leakLen,
+        };
+        leaked = true;
+        break;
+      }
+    }
+
+    // Check exit plane crossing α = phiMax
+    if (nAlpha >= phiMax) {
+      let lo = 0;
+      let hi = dtau;
+      let best = { nx, nz, npx, npz, dOpl };
+      for (let b = 0; b < 6; b += 1) {
+        const mid = 0.5 * (lo + hi);
+        const cand = rk4Step(x, z, px, pz, mid);
+        const aMid = Math.atan2(cand.nx, Rc - cand.nz);
+        if (aMid >= phiMax) {
+          hi = mid;
+          best = cand;
+        } else {
+          lo = mid;
+        }
+      }
+      const oplExit = opl + best.dOpl;
+      const nExit = Math.sqrt(nSqAt(best.nx, best.nz));
+      curvePoints.push({ x: best.nx, z: best.nz, opl: oplExit, nLocal: nExit });
+      const pLen = Math.hypot(best.npx, best.npz) || 1;
+      reachedExit = true;
+      exitPos = { x: best.nx, z: best.nz };
+      exitDir = { x: best.npx / pLen, z: best.npz / pLen };
+      exitIndex = nExit;
+      break;
+    }
+
+    opl += dOpl;
+    const radialVel = (npx * nx + npz * (nz - Rc)) / (R1 || 1);
+    if (step > 1 && prevRadialVel * radialVel < 0) {
+      turns += 1;
+    }
+    prevRadialVel = radialVel;
+
+    x = nx;
+    z = nz;
+    px = npx;
+    pz = npz;
+    alpha = nAlpha;
+    curvePoints.push({ x, z, opl, nLocal: Math.sqrt(nSqAt(x, z)) });
+  }
+
+  const isGuided = !leaked && reachedExit;
+  return {
+    profile: 'grin',
+    canGuide: true,
+    delta,
+    na,
+    criticalAngle,
+    acceptanceAngle,
+    theta0,
+    thetaCore,
+    wallIncidence: effMinWallIncidence,
+    minWallIncidence: effMinWallIncidence,
+    isGuided,
+    bounces: turns,
+    turns,
+    segments: [],
+    curvePoints,
+    leakSegment,
+    Rc,
+    exitPos,
+    exitDir,
+    exitIndex,
+    exitNormalOut,
+    transmittance: isGuided ? 0.96 : 0.08,
+  };
+}
+
+/**
+ * Unified solver switching cleanly between Step-Index (straight/bent TIR) and
+ * parabolic Graded-Index (GRIN, straight/bent continuous sinusoidal curve).
+ */
+function solveFibreRay(
+  theta0Deg,
+  n0,
+  nCore,
+  nClad,
+  coreRadius,
+  fibreLen,
+  bendAngleDeg,
+  indexProfile = 'step'
+) {
+  if (indexProfile === 'grin') {
+    return traceGrinOpticalFibre(theta0Deg, n0, nCore, nClad, coreRadius, fibreLen, bendAngleDeg);
+  }
   if (bendAngleDeg >= 0.5) {
     return traceBentOpticalFibre(theta0Deg, n0, nCore, nClad, coreRadius, fibreLen, bendAngleDeg);
   }
   const sol = opticalFibreSolve(theta0Deg, n0, nCore, nClad, coreRadius, fibreLen);
   return {
     ...sol,
+    profile: 'step',
     minWallIncidence: sol.wallIncidence,
     Rc: Infinity,
     exitPos:
@@ -1281,8 +2051,150 @@ function solveFibreRay(theta0Deg, n0, nCore, nClad, coreRadius, fibreLen, bendAn
             return { x: ddx / l, z: ddz / l };
           })()
         : null,
+    exitIndex: nCore,
     exitNormalOut: { x: 1, z: 0 },
   };
+}
+
+/**
+ * Sample a world-space pulse track { x, z, opl, faded } at optical clock oplQuery.
+ */
+function samplePulseTrack(track, oplQuery) {
+  if (!track || track.length < 2) {
+    return { x: ENTRY_X, z: 0, dirX: 1, dirZ: 0, opacity: 0, finished: true };
+  }
+  const last = track[track.length - 1];
+  if (oplQuery <= 0) {
+    const p0 = track[0];
+    const p1 = track[1];
+    const l = Math.hypot(p1.x - p0.x, p1.z - p0.z) || 1;
+    return { x: p0.x, z: p0.z, dirX: (p1.x - p0.x) / l, dirZ: (p1.z - p0.z) / l, opacity: 1, finished: false };
+  }
+  if (oplQuery >= last.opl) {
+    const prev = track[track.length - 2];
+    const l = Math.hypot(last.x - prev.x, last.z - prev.z) || 1;
+    return {
+      x: last.x,
+      z: last.z,
+      dirX: (last.x - prev.x) / l,
+      dirZ: (last.z - prev.z) / l,
+      opacity: 0,
+      finished: true,
+    };
+  }
+
+  // Binary search for segment containing oplQuery
+  let lo = 0;
+  let hi = track.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (track[mid].opl <= oplQuery) lo = mid;
+    else hi = mid;
+  }
+  const a = track[lo];
+  const b = track[hi];
+  const span = Math.max(1e-7, b.opl - a.opl);
+  const frac = Math.max(0, Math.min(1, (oplQuery - a.opl) / span));
+  const x = a.x + (b.x - a.x) * frac;
+  const z = a.z + (b.z - a.z) * frac;
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const len = Math.hypot(dx, dz) || 1;
+
+  let opacity = 1.0;
+  if (b.leakedFade) {
+    opacity = Math.max(0, 1 - frac * 1.15);
+  } else if (b.exitFade) {
+    opacity = Math.max(0, 1 - Math.max(0, (frac - 0.62) / 0.38));
+  }
+  return { x, z, dirX: dx / len, dirZ: dz / len, opacity, finished: false };
+}
+
+/**
+ * Apply one animation frame of the Modal Pulse Dispersion Race at local time `tSec`.
+ */
+function applyPulseRaceFrame(tSec, axisY) {
+  if (!pulseRaceState || !pulseRaceState.active) {
+    if (emeraldPulse) emeraldPulse.visible = false;
+    if (amberPulse) amberPulse.visible = false;
+    if (emeraldFinishRing) emeraldFinishRing.visible = false;
+    if (amberFinishRing) amberFinishRing.visible = false;
+    if (pulseGapLine) pulseGapLine.visible = false;
+    return;
+  }
+
+  const st = pulseRaceState;
+  const oplNow = tSec * st.oplSpeed;
+
+  const em = samplePulseTrack(st.emeraldTrack, oplNow);
+  const am = samplePulseTrack(st.amberTrack, oplNow);
+
+  // Subtle breathing pulse scale
+  const shimmer = 1.0 + 0.06 * Math.sin(tSec * 14);
+  if (emeraldPulse) {
+    emeraldPulse.userData.setPose(em.x, axisY + 0.025, em.z, em.dirX, em.dirZ, em.opacity, shimmer);
+  }
+  if (amberPulse) {
+    amberPulse.userData.setPose(
+      am.x,
+      axisY + 0.032,
+      am.z,
+      am.dirX,
+      am.dirZ,
+      am.opacity,
+      1.0 + 0.06 * Math.sin(tSec * 14 + 1.1)
+    );
+  }
+
+  // Exit finish-line arrival rings
+  const tExitEm = st.oplExitEmerald / st.oplSpeed;
+  if (emeraldFinishRing && st.emeraldExitPos) {
+    emeraldFinishRing.userData.setFlash(
+      st.emeraldExitPos.x,
+      axisY,
+      st.emeraldExitPos.z,
+      tSec - tExitEm,
+      0.55
+    );
+  }
+  if (amberFinishRing) {
+    if (st.oplExitAmber !== null && st.amberExitPos) {
+      const tExitAm = st.oplExitAmber / st.oplSpeed;
+      amberFinishRing.userData.setFlash(
+        st.amberExitPos.x,
+        axisY,
+        st.amberExitPos.z,
+        tSec - tExitAm,
+        0.55
+      );
+    } else {
+      amberFinishRing.visible = false;
+    }
+  }
+
+  // Dashed modal-lag connector near/past exit only when genuine longitudinal arrival lag exists
+  if (pulseGapLine) {
+    const hasLongitudinalLag =
+      st.oplExitAmber !== null &&
+      Math.abs(st.oplExitAmber - st.oplExitEmerald) > st.oplExitEmerald * 0.008;
+    const showGap =
+      st.isGuided &&
+      hasLongitudinalLag &&
+      oplNow >= st.oplExitEmerald * 0.86 &&
+      !em.finished &&
+      !am.finished &&
+      em.opacity > 0.15 &&
+      am.opacity > 0.15;
+    const gapDist = Math.hypot(em.x - am.x, em.z - am.z);
+    if (showGap && gapDist > 0.16) {
+      pulseGapLine.visible = true;
+      _pA.set(em.x, axisY + 0.03, em.z);
+      _pB.set(am.x, axisY + 0.03, am.z);
+      pulseGapLine.setEndpoints(_pA, _pB, 0xfbbf24, 0.78 * Math.min(em.opacity, am.opacity));
+    } else {
+      pulseGapLine.visible = false;
+    }
+  }
 }
 
 /**
@@ -1318,6 +2230,8 @@ const opticalFibreExperiment = {
     target2D: [0.6, BENCH_CONSTANTS.OPTICAL_AXIS_Y, 0],
   },
   defaultParams: {
+    indexProfile: 'step',
+    sourceMode: 'mono',
     theta0: 22,
     nCore: 1.54,
     nClad: 1.44,
@@ -1325,9 +2239,18 @@ const opticalFibreExperiment = {
     coreDia: 1.6,
     bendAngle: 0,
     wavelength: 520,
-    sourceMode: 'mono',
+    showPulseRace: false,
   },
   controls: [
+    {
+      type: 'segmented',
+      key: 'indexProfile',
+      label: 'Index Profile',
+      options: [
+        { label: 'Step-Index', value: 'step' },
+        { label: 'Graded-Index (GRIN)', value: 'grin' },
+      ],
+    },
     {
       type: 'segmented',
       key: 'sourceMode',
@@ -1410,6 +2333,12 @@ const opticalFibreExperiment = {
       isWavelength: true,
       enabledWhen: (p) => p.sourceMode === 'mono',
     },
+    {
+      type: 'toggle',
+      key: 'showPulseRace',
+      label: 'Show Modal Pulse Dispersion Race',
+      hint: 'Compare axial 0° pulse vs high-angle ray arrival time!',
+    },
   ],
 
   async init(scene, ui) {
@@ -1420,11 +2349,14 @@ const opticalFibreExperiment = {
     root.name = 'opticalFibreExperiment';
     scene.add(root);
 
+    // Procedural GRIN parabolic radial gradient texture (reused cleanly across fibre rebuilds)
+    grinGradientTex = createGrinRadialTexture();
+
     // Subtle external medium cue when n0 > 1.02
     mediumGroup = buildMediumCue(axisY);
     root.add(mediumGroup);
 
-    // Cutaway step-index optical fibre
+    // Cutaway optical fibre
     builtCoreDia = null;
     builtBendAngle = null;
     buildCutawayFibre(this.defaultParams.coreDia, this.defaultParams.nCore, this.defaultParams.bendAngle);
@@ -1448,6 +2380,14 @@ const opticalFibreExperiment = {
       r.visible = false;
       root.add(r);
       rayPool.push(r);
+    }
+
+    // Pooled smooth continuous sinusoidal curves for GRIN mode (up to 7 for white light)
+    grinRayPool = [];
+    for (let i = 0; i < WHITE_SAMPLE_COUNT; i += 1) {
+      const curveRay = createSmoothCurveRay(0x38bdf8, 0.032, 0.088);
+      root.add(curveRay);
+      grinRayPool.push(curveRay);
     }
 
     // Pooled emergent exit rays (up to 7 for white light)
@@ -1493,12 +2433,65 @@ const opticalFibreExperiment = {
     theta0Arc.visible = false;
     thetaCArc.visible = false;
     root.add(theta0Arc, thetaCArc);
+
+    // Modal Pulse Dispersion Race visuals
+    pulseRaceGroup = new THREE.Group();
+    pulseRaceGroup.name = 'modalPulseRace';
+    pulseRaceGroup.visible = false;
+
+    const axialPts = new Float32Array(66 * 3);
+    const axialGeom = new THREE.BufferGeometry();
+    axialGeom.setAttribute('position', new THREE.BufferAttribute(axialPts, 3));
+    const axialMat = new THREE.LineDashedMaterial({
+      color: 0x34d399,
+      dashSize: 0.24,
+      gapSize: 0.18,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+    });
+    axialRefLine = new THREE.Line(axialGeom, axialMat);
+    axialRefLine.renderOrder = 12;
+    axialRefLine.frustumCulled = false;
+
+    emeraldPulse = createPulsePacket(0xd1fae5, 0x10b981, 0x34d399, 19);
+    amberPulse = createPulsePacket(0xfef3c7, 0xf59e0b, 0xfbbf24, 21);
+    emeraldFinishRing = createArrivalRing(0x34d399, 23);
+    amberFinishRing = createArrivalRing(0xfbbf24, 24);
+    pulseGapLine = createDashedLine(
+      new THREE.Vector3(0, axisY + 0.03, 0),
+      new THREE.Vector3(1, axisY + 0.03, 0),
+      0xfbbf24,
+      0.14,
+      0.1,
+      0.78
+    );
+    pulseGapLine.visible = false;
+
+    pulseRaceGroup.add(
+      axialRefLine,
+      pulseGapLine,
+      emeraldFinishRing,
+      amberFinishRing,
+      emeraldPulse,
+      amberPulse
+    );
+    root.add(pulseRaceGroup);
+
+    pulseRaceState = null;
+    pulseClock = 0;
+    lastTickElapsed = null;
+    prevShowPulseRace = false;
+    prevIndexProfile = null;
   },
 
   update(params) {
     if (!root || !laser) return;
 
     const axisY = BENCH_CONSTANTS.OPTICAL_AXIS_Y;
+    const indexProfile = params.indexProfile === 'grin' ? 'grin' : 'step';
+    const isGrin = indexProfile === 'grin';
+    const showPulseRace = Boolean(params.showPulseRace);
     const theta0 = Number(params.theta0 ?? 22);
     const nCore = Number(params.nCore ?? 1.54);
     const nClad = Number(params.nClad ?? 1.44);
@@ -1522,24 +2515,55 @@ const opticalFibreExperiment = {
       buildCutawayFibre(coreDia, nCore, bendAngle);
     }
 
-    // Update glass visual density with refractive indices
+    // Update glass visual density & Step-Index vs GRIN smooth radial core gradient
+    const canGuideBase = nCore > nClad;
+    const coreDensityT = Math.max(0, Math.min(1, (nCore - 1.35) / 0.65));
     if (coreGlassMat) {
       coreGlassMat.ior = nCore;
-      const t = Math.max(0, Math.min(1, (nCore - 1.35) / 0.65));
-      coreGlassMat.color.setRGB(0.32 - 0.1 * t, 0.78 - 0.12 * t, 1.0);
-      coreGlassMat.opacity = 0.28 + 0.3 * t;
+      if (isGrin && canGuideBase) {
+        coreGlassMat.color.setRGB(0.28 - 0.06 * coreDensityT, 0.76 - 0.08 * coreDensityT, 1.0);
+        coreGlassMat.opacity = 0.24 + 0.24 * coreDensityT;
+      } else {
+        coreGlassMat.color.setRGB(0.32 - 0.1 * coreDensityT, 0.78 - 0.12 * coreDensityT, 1.0);
+        coreGlassMat.opacity = 0.28 + 0.3 * coreDensityT;
+      }
     }
     if (coreSlabMat) {
-      const t = Math.max(0, Math.min(1, (nCore - 1.35) / 0.65));
-      coreSlabMat.opacity = 0.11 + 0.13 * t;
+      const wantGrinMap = isGrin && canGuideBase ? grinGradientTex : null;
+      if (coreSlabMat.map !== wantGrinMap) {
+        coreSlabMat.map = wantGrinMap;
+        coreSlabMat.needsUpdate = true;
+      }
+      if (wantGrinMap) {
+        // Center-bright radial parabolic gradient fading smoothly into cladding purple at edge
+        coreSlabMat.color.set(0xffffff);
+        coreSlabMat.opacity = 0.78 + 0.18 * coreDensityT;
+      } else if (isGrin && !canGuideBase) {
+        coreSlabMat.color.set(0xfb7185);
+        coreSlabMat.opacity = 0.16;
+      } else {
+        coreSlabMat.color.set(0x38bdf8);
+        coreSlabMat.opacity = 0.11 + 0.13 * coreDensityT;
+      }
     }
     if (cladMat) {
       const t = Math.max(0, Math.min(1, (nClad - 1.0) / 0.8));
       cladMat.opacity = 0.32 + 0.28 * t;
     }
-    const canGuideBase = nCore > nClad;
     if (coreEdgeMat) {
-      coreEdgeMat.color.set(canGuideBase ? 0x7dd3fc : 0xfb7185);
+      if (!canGuideBase) {
+        coreEdgeMat.color.set(0xfb7185);
+        coreEdgeMat.opacity = 0.9;
+      } else if (isGrin) {
+        coreEdgeMat.color.set(0x818cf8);
+        coreEdgeMat.opacity = 0.36;
+      } else {
+        coreEdgeMat.color.set(0x7dd3fc);
+        coreEdgeMat.opacity = 0.92;
+      }
+    }
+    if (glowRibbonMat) {
+      glowRibbonMat.opacity = isGrin && canGuideBase ? 0.05 : 0.28;
     }
 
     // External medium cue
@@ -1570,11 +2594,12 @@ const opticalFibreExperiment = {
     }
 
     // Base monochromatic / nominal solution
-    const baseSol = solveFibreRay(theta0, n0, nCore, nClad, rCore, FIBRE_LEN, bendAngle);
+    const baseSol = solveFibreRay(theta0, n0, nCore, nClad, rCore, FIBRE_LEN, bendAngle, indexProfile);
     const acceptDeg = baseSol.canGuide ? radToDeg(baseSol.acceptanceAngle) : 0;
     const critDeg = baseSol.criticalAngle !== null ? radToDeg(baseSol.criticalAngle) : null;
     const minWallDeg = radToDeg(baseSol.minWallIncidence);
     const wallDeg = minWallDeg;
+    const deltaVal = baseSol.canGuide ? (nCore * nCore - nClad * nClad) / (2 * nCore * nCore) : 0;
 
     // Beam color
     const monoRgb = wavelengthToRGB(wavelength);
@@ -1606,10 +2631,12 @@ const opticalFibreExperiment = {
 
     // Hide pooled meshes before repopulating
     for (const r of rayPool) r.visible = false;
+    for (const g of grinRayPool) g.visible = false;
     for (const d of hitDotPool) d.visible = false;
     for (const e of exitRayPool) e.visible = false;
 
     let rayIdx = 0;
+    let grinIdx = 0;
     let dotIdx = 0;
     let exitIdx = 0;
     let anyGuided = false;
@@ -1625,14 +2652,21 @@ const opticalFibreExperiment = {
       rayIdx += 1;
     };
 
+    const pushGrinCurve = (curvePts, hex, opacity = 0.95) => {
+      if (grinIdx >= grinRayPool.length || !curvePts || curvePts.length < 2) return;
+      const worldPts = curvePts.map((pt) => ({ x: ENTRY_X + pt.x, z: pt.z }));
+      grinRayPool[grinIdx].setCurve(worldPts, axisY, opacity, hex);
+      grinIdx += 1;
+    };
+
     const pushDot = (x, z, hex, scale = 1.0, opacity = 1.0) => {
       if (dotIdx >= hitDotPool.length) return;
       hitDotPool[dotIdx].userData.setState(x, axisY + 0.01, z, hex, scale, opacity);
       dotIdx += 1;
     };
 
-    const pushExitRay = (sol, nCoreEff, hex, opacity = 0.92) => {
-      if (exitIdx >= exitRayPool.length || !sol.isGuided || !sol.exitPos || !sol.exitDir) return;
+    const computeExitRefractedDir = (sol, nCoreEff) => {
+      if (!sol.isGuided || !sol.exitPos || !sol.exitDir) return null;
       const outN = sol.exitNormalOut || { x: 1, z: 0 };
       const snellOut = snellRefract(
         new THREE.Vector3(sol.exitDir.x, 0, sol.exitDir.z),
@@ -1640,94 +2674,179 @@ const opticalFibreExperiment = {
         nCoreEff,
         Math.max(1e-4, n0)
       );
-      if (snellOut.tir || !snellOut.refracted) return;
+      if (snellOut.tir || !snellOut.refracted) return null;
+      return snellOut.refracted;
+    };
+
+    const pushExitRay = (sol, nCoreEff, hex, opacity = 0.92) => {
+      if (exitIdx >= exitRayPool.length) return null;
+      const refrDir = computeExitRefractedDir(sol, nCoreEff);
+      if (!refrDir) return null;
       _pA.set(ENTRY_X + sol.exitPos.x, axisY, sol.exitPos.z);
-      _pB.copy(_pA).addScaledVector(snellOut.refracted, EMERGENT_LEN);
+      _pB.copy(_pA).addScaledVector(refrDir, EMERGENT_LEN);
       exitRayPool[exitIdx].setEndpoints(_pA, _pB, opacity, hex);
       exitIdx += 1;
       guidedExitPt = _pA.clone();
+      return refrDir;
     };
 
-    if (!isWhite) {
-      // ── Monochromatic Trace ──
-      const leakHex = 0xfb7185;
-      const tirDotHex = 0x34d399;
-      if (baseSol.isGuided) anyGuided = true;
-      else anyLeaked = true;
-
-      for (let i = 0; i < baseSol.segments.length; i += 1) {
-        const seg = baseSol.segments[i];
-        const x1 = ENTRY_X + seg.x1;
-        const x2 = ENTRY_X + seg.x2;
-        const isExitLeak = Boolean(seg.isExitLeak);
-
-        if (isExitLeak) {
-          if (isBent) {
-            // Exact Snell-refracted macrobend leak ray already extends past curved cladding & buffer
-            pushRay(x1, seg.y1, x2, seg.y2, leakHex, 0.9);
-            if (!firstLeakPt) firstLeakPt = new THREE.Vector3(x1 + (x2 - x1) * 0.65, axisY, seg.y1 + (seg.y2 - seg.y1) * 0.65);
-          } else {
-            const dx = seg.x2 - seg.x1;
-            const dz = seg.y2 - seg.y1;
-            const len = Math.hypot(dx, dz) || 1;
-            const ux = dx / len;
-            const uz = dz / len;
-            const extendLen = Math.max(len, (rBuf - rCore + 1.05) / Math.max(0.18, Math.abs(uz)));
-            pushRay(x1, seg.y1, x1 + ux * extendLen, seg.y1 + uz * extendLen, leakHex, 0.88);
-            if (!firstLeakPt) firstLeakPt = new THREE.Vector3(x1 + ux * extendLen * 0.62, axisY, seg.y1 + uz * extendLen * 0.62);
-          }
-        } else {
-          pushRay(x1, seg.y1, x2, seg.y2, monoRgb.hex, seg.leaked ? 0.88 : 0.96);
-          if (seg.tir) {
-            pushDot(x2, seg.y2, tirDotHex, 1.0, 1.0);
-          } else if (seg.leaked) {
-            pushDot(x2, seg.y2, leakHex, 1.25, 1.0);
-            if (!firstLeakPt) firstLeakPt = new THREE.Vector3(x2, axisY, seg.y2);
-          }
-        }
-      }
-      pushExitRay(baseSol, nCore, monoRgb.hex, 0.95);
-    } else {
-      // ── White Light: 7 dispersed spectral rays via Cauchy index ──
-      const samples = whiteLightSamples(WHITE_SAMPLE_COUNT, 400, 680);
-      for (let sIdx = 0; sIdx < samples.length; sIdx += 1) {
-        const { nm, rgb } = samples[sIdx];
-        const nCoreLam = cauchyIndex(nCore, nm, 1.5);
-        const nCladLam = cauchyIndex(nClad, nm, 0.85);
-        const sol = solveFibreRay(theta0, n0, nCoreLam, nCladLam, rCore, FIBRE_LEN, bendAngle);
-        if (sol.isGuided) anyGuided = true;
+    if (!isGrin) {
+      // ── Step-Index Mode (100% preserved straight & bent TIR zig-zag trace) ──
+      if (!isWhite) {
+        const leakHex = 0xfb7185;
+        const tirDotHex = 0x34d399;
+        if (baseSol.isGuided) anyGuided = true;
         else anyLeaked = true;
 
-        const opacity = sol.isGuided ? 0.68 : 0.56;
-        for (let i = 0; i < sol.segments.length; i += 1) {
-          const seg = sol.segments[i];
+        for (let i = 0; i < baseSol.segments.length; i += 1) {
+          const seg = baseSol.segments[i];
           const x1 = ENTRY_X + seg.x1;
           const x2 = ENTRY_X + seg.x2;
-          if (seg.isExitLeak) {
+          const isExitLeak = Boolean(seg.isExitLeak);
+
+          if (isExitLeak) {
             if (isBent) {
-              pushRay(x1, seg.y1, x2, seg.y2, rgb.hex, 0.58);
-              if (!firstLeakPt) firstLeakPt = new THREE.Vector3(x1 + (x2 - x1) * 0.65, axisY, seg.y1 + (seg.y2 - seg.y1) * 0.65);
+              pushRay(x1, seg.y1, x2, seg.y2, leakHex, 0.9);
+              if (!firstLeakPt) {
+                firstLeakPt = new THREE.Vector3(
+                  x1 + (x2 - x1) * 0.65,
+                  axisY,
+                  seg.y1 + (seg.y2 - seg.y1) * 0.65
+                );
+              }
             } else {
               const dx = seg.x2 - seg.x1;
               const dz = seg.y2 - seg.y1;
               const len = Math.hypot(dx, dz) || 1;
               const ux = dx / len;
               const uz = dz / len;
-              const extendLen = Math.max(len, (rBuf - rCore + 0.9) / Math.max(0.18, Math.abs(uz)));
-              pushRay(x1, seg.y1, x1 + ux * extendLen, seg.y1 + uz * extendLen, rgb.hex, 0.55);
-              if (!firstLeakPt) firstLeakPt = new THREE.Vector3(x1 + ux * extendLen * 0.62, axisY, seg.y1 + uz * extendLen * 0.62);
+              const extendLen = Math.max(len, (rBuf - rCore + 1.05) / Math.max(0.18, Math.abs(uz)));
+              pushRay(x1, seg.y1, x1 + ux * extendLen, seg.y1 + uz * extendLen, leakHex, 0.88);
+              if (!firstLeakPt) {
+                firstLeakPt = new THREE.Vector3(
+                  x1 + ux * extendLen * 0.62,
+                  axisY,
+                  seg.y1 + uz * extendLen * 0.62
+                );
+              }
             }
           } else {
-            pushRay(x1, seg.y1, x2, seg.y2, rgb.hex, opacity);
-            if (seg.tir && (sIdx === 0 || sIdx === samples.length - 1 || sIdx === 3)) {
-              pushDot(x2, seg.y2, rgb.hex, 0.68, 0.85);
-            } else if (seg.leaked && (sIdx === 0 || sIdx === samples.length - 1 || sIdx === 3)) {
-              pushDot(x2, seg.y2, 0xfb7185, 0.95, 0.9);
+            pushRay(x1, seg.y1, x2, seg.y2, monoRgb.hex, seg.leaked ? 0.88 : 0.96);
+            if (seg.tir) {
+              pushDot(x2, seg.y2, tirDotHex, 1.0, 1.0);
+            } else if (seg.leaked) {
+              pushDot(x2, seg.y2, leakHex, 1.25, 1.0);
               if (!firstLeakPt) firstLeakPt = new THREE.Vector3(x2, axisY, seg.y2);
             }
           }
         }
-        pushExitRay(sol, nCoreLam, rgb.hex, 0.72);
+        pushExitRay(baseSol, nCore, monoRgb.hex, 0.95);
+      } else {
+        // White Light: 7 dispersed spectral rays via Cauchy index
+        const samples = whiteLightSamples(WHITE_SAMPLE_COUNT, 400, 680);
+        for (let sIdx = 0; sIdx < samples.length; sIdx += 1) {
+          const { nm, rgb } = samples[sIdx];
+          const nCoreLam = cauchyIndex(nCore, nm, 1.5);
+          const nCladLam = cauchyIndex(nClad, nm, 0.85);
+          const sol = solveFibreRay(theta0, n0, nCoreLam, nCladLam, rCore, FIBRE_LEN, bendAngle, 'step');
+          if (sol.isGuided) anyGuided = true;
+          else anyLeaked = true;
+
+          const opacity = sol.isGuided ? 0.68 : 0.56;
+          for (let i = 0; i < sol.segments.length; i += 1) {
+            const seg = sol.segments[i];
+            const x1 = ENTRY_X + seg.x1;
+            const x2 = ENTRY_X + seg.x2;
+            if (seg.isExitLeak) {
+              if (isBent) {
+                pushRay(x1, seg.y1, x2, seg.y2, rgb.hex, 0.58);
+                if (!firstLeakPt) {
+                  firstLeakPt = new THREE.Vector3(
+                    x1 + (x2 - x1) * 0.65,
+                    axisY,
+                    seg.y1 + (seg.y2 - seg.y1) * 0.65
+                  );
+                }
+              } else {
+                const dx = seg.x2 - seg.x1;
+                const dz = seg.y2 - seg.y1;
+                const len = Math.hypot(dx, dz) || 1;
+                const ux = dx / len;
+                const uz = dz / len;
+                const extendLen = Math.max(len, (rBuf - rCore + 0.9) / Math.max(0.18, Math.abs(uz)));
+                pushRay(x1, seg.y1, x1 + ux * extendLen, seg.y1 + uz * extendLen, rgb.hex, 0.55);
+                if (!firstLeakPt) {
+                  firstLeakPt = new THREE.Vector3(
+                    x1 + ux * extendLen * 0.62,
+                    axisY,
+                    seg.y1 + uz * extendLen * 0.62
+                  );
+                }
+              }
+            } else {
+              pushRay(x1, seg.y1, x2, seg.y2, rgb.hex, opacity);
+              if (seg.tir && (sIdx === 0 || sIdx === samples.length - 1 || sIdx === 3)) {
+                pushDot(x2, seg.y2, rgb.hex, 0.68, 0.85);
+              } else if (seg.leaked && (sIdx === 0 || sIdx === samples.length - 1 || sIdx === 3)) {
+                pushDot(x2, seg.y2, 0xfb7185, 0.95, 0.9);
+                if (!firstLeakPt) firstLeakPt = new THREE.Vector3(x2, axisY, seg.y2);
+              }
+            }
+          }
+          pushExitRay(sol, nCoreLam, rgb.hex, 0.72);
+        }
+      }
+    } else {
+      // ── Graded-Index (GRIN) Mode: smooth continuous sinusoidal refraction ──
+      if (!isWhite) {
+        const leakHex = 0xfb7185;
+        if (baseSol.isGuided) anyGuided = true;
+        else anyLeaked = true;
+
+        pushGrinCurve(baseSol.curvePoints, monoRgb.hex, baseSol.isGuided ? 0.96 : 0.88);
+        if (baseSol.leakSegment) {
+          const lk = baseSol.leakSegment;
+          const x1 = ENTRY_X + lk.x1;
+          const x2 = ENTRY_X + lk.x2;
+          pushDot(x1, lk.z1, leakHex, 1.15, 1.0);
+          pushRay(x1, lk.z1, x2, lk.z2, leakHex, 0.88);
+          firstLeakPt = new THREE.Vector3(
+            x1 + (x2 - x1) * 0.62,
+            axisY,
+            lk.z1 + (lk.z2 - lk.z1) * 0.62
+          );
+        }
+        pushExitRay(baseSol, baseSol.exitIndex ?? nCore, monoRgb.hex, 0.95);
+      } else {
+        // White Light GRIN: 7 Cauchy-dispersed smooth sinusoidal curves
+        const samples = whiteLightSamples(WHITE_SAMPLE_COUNT, 400, 680);
+        for (let sIdx = 0; sIdx < samples.length; sIdx += 1) {
+          const { nm, rgb } = samples[sIdx];
+          const nCoreLam = cauchyIndex(nCore, nm, 1.5);
+          const nCladLam = cauchyIndex(nClad, nm, 0.85);
+          const sol = solveFibreRay(theta0, n0, nCoreLam, nCladLam, rCore, FIBRE_LEN, bendAngle, 'grin');
+          if (sol.isGuided) anyGuided = true;
+          else anyLeaked = true;
+
+          pushGrinCurve(sol.curvePoints, rgb.hex, sol.isGuided ? 0.7 : 0.56);
+          if (sol.leakSegment) {
+            const lk = sol.leakSegment;
+            const x1 = ENTRY_X + lk.x1;
+            const x2 = ENTRY_X + lk.x2;
+            pushRay(x1, lk.z1, x2, lk.z2, rgb.hex, 0.56);
+            if (sIdx === 0 || sIdx === samples.length - 1 || sIdx === 3) {
+              pushDot(x1, lk.z1, 0xfb7185, 0.9, 0.88);
+            }
+            if (!firstLeakPt) {
+              firstLeakPt = new THREE.Vector3(
+                x1 + (x2 - x1) * 0.62,
+                axisY,
+                lk.z1 + (lk.z2 - lk.z1) * 0.62
+              );
+            }
+          }
+          pushExitRay(sol, sol.exitIndex ?? nCoreLam, rgb.hex, 0.72);
+        }
       }
     }
 
@@ -1767,8 +2886,10 @@ const opticalFibreExperiment = {
       theta0Label.visible = false;
     }
 
-    // ── Highlighted Bounce Normal & Wall-Angle Arc ──
-    const bounceCandidates = baseSol.segments.filter((s) => !s.isExitLeak && (s.tir || s.leaked));
+    // ── Highlighted Bounce Normal & Wall-Angle Arc (Step-Index sharp wall bounces only) ──
+    const bounceCandidates = !isGrin
+      ? baseSol.segments.filter((s) => !s.isExitLeak && (s.tir || s.leaked))
+      : [];
     let featuredBounce = null;
     if (isBent && bounceCandidates.length > 0) {
       featuredBounce =
@@ -1884,7 +3005,9 @@ const opticalFibreExperiment = {
     coreLabel = updateSpriteLabel(
       root,
       coreLabel,
-      `Core (n_core = ${nCore.toFixed(2)})`,
+      isGrin
+        ? `GRIN Core (n: ${nCore.toFixed(2)} → ${nClad.toFixed(2)})`
+        : `Core (n_core = ${nCore.toFixed(2)})`,
       {
         fontSize: 24,
         color: '#bae6fd',
@@ -1968,28 +3091,32 @@ const opticalFibreExperiment = {
         new THREE.Vector3(lx, axisY + 0.32, lz)
       );
     } else if (baseSol.isGuided) {
-      const exitPosLabel = isBent && baseSol.exitPos
-        ? new THREE.Vector3(
-            ENTRY_X + baseSol.exitPos.x + Math.cos(phiMax) * 1.15 + Math.sin(phiMax) * 0.85,
-            axisY + 0.34,
-            baseSol.exitPos.z + Math.sin(phiMax) * 1.15 - Math.cos(phiMax) * 0.85
-          )
-        : new THREE.Vector3(
-            EXIT_X + 1.15,
-            axisY + 0.34,
-            (guidedExitPt ? guidedExitPt.z : 0) - 0.85
-          );
+      const exitPosLabel =
+        isBent && baseSol.exitPos
+          ? new THREE.Vector3(
+              ENTRY_X + baseSol.exitPos.x + Math.cos(phiMax) * 1.15 + Math.sin(phiMax) * 0.85,
+              axisY + 0.34,
+              baseSol.exitPos.z + Math.sin(phiMax) * 1.15 - Math.cos(phiMax) * 0.85
+            )
+          : new THREE.Vector3(
+              EXIT_X + 1.15,
+              axisY + 0.34,
+              (guidedExitPt ? guidedExitPt.z : 0) - 0.85
+            );
       statusLabel = updateSpriteLabel(
         root,
         statusLabel,
-        isWhite && anyLeaked ? 'Partial Dispersion Leak' : 'Guided Exit',
+        isWhite && anyLeaked
+          ? 'Partial Dispersion Leak'
+          : isGrin
+            ? 'GRIN Guided Exit'
+            : 'Guided Exit',
         {
           fontSize: 24,
           color: isWhite && anyLeaked ? '#fde68a' : '#a7f3d0',
           bg: isWhite && anyLeaked ? 'rgba(48, 32, 10, 0.9)' : 'rgba(6, 40, 32, 0.9)',
-          borderColor: isWhite && anyLeaked
-            ? 'rgba(245, 158, 11, 0.6)'
-            : 'rgba(52, 211, 153, 0.6)',
+          borderColor:
+            isWhite && anyLeaked ? 'rgba(245, 158, 11, 0.6)' : 'rgba(52, 211, 153, 0.6)',
           paddingX: 12,
           paddingY: 5,
           scale: 0.0098,
@@ -2016,12 +3143,227 @@ const opticalFibreExperiment = {
       );
     }
 
+    // ── Modal Pulse Dispersion Race Setup ──
+    const pulseLagNsPerKm = computeModalPulseLagNsPerKm(
+      indexProfile,
+      nCore,
+      nClad,
+      baseSol.thetaCore,
+      baseSol.isGuided
+    );
+    const stepLagRefNsPerKm = computeModalPulseLagNsPerKm(
+      'step',
+      nCore,
+      nClad,
+      baseSol.thetaCore,
+      baseSol.isGuided
+    );
+
+    if (pulseRaceGroup) {
+      pulseRaceGroup.visible = showPulseRace;
+    }
+
+    if (showPulseRace) {
+      // 1. Build Emerald (0° axial ray) centerline track + dashed guide
+      const axialSamples = 64;
+      const emeraldTrack = [];
+      const axPosAttr = axialRefLine.geometry.attributes.position;
+      let axExitX = EXIT_X;
+      let axExitZ = 0;
+      let axTanX = 1;
+      let axTanZ = 0;
+
+      for (let i = 0; i <= axialSamples; i += 1) {
+        const u = i / axialSamples;
+        let wx;
+        let wz;
+        if (isBent) {
+          const a = u * phiMax;
+          [wx, wz] = arcPointXZ(a, RcLabel, RcLabel);
+        } else {
+          wx = ENTRY_X + u * FIBRE_LEN;
+          wz = 0;
+        }
+        emeraldTrack.push({ x: wx, z: wz, opl: nCore * u * FIBRE_LEN });
+        axPosAttr.setXYZ(i, wx, axisY + 0.016, wz);
+      }
+
+      if (isBent) {
+        [axExitX, axExitZ] = arcPointXZ(phiMax, RcLabel, RcLabel);
+        axTanX = Math.cos(phiMax);
+        axTanZ = Math.sin(phiMax);
+      }
+      const oplExitEmerald = nCore * FIBRE_LEN;
+      const axEndX = axExitX + axTanX * EMERGENT_LEN;
+      const axEndZ = axExitZ + axTanZ * EMERGENT_LEN;
+      emeraldTrack.push({
+        x: axEndX,
+        z: axEndZ,
+        opl: oplExitEmerald + n0 * EMERGENT_LEN,
+        exitFade: true,
+      });
+      axPosAttr.setXYZ(axialSamples + 1, axEndX, axisY + 0.016, axEndZ);
+      axPosAttr.needsUpdate = true;
+      axialRefLine.computeLineDistances();
+
+      // 2. Build Amber (active θ₀ mode ray) track using exact OPL = ∫ n(r) ds
+      const amberTrack = [];
+      let oplExitAmber = null;
+      let amberExitPos = null;
+
+      if (!isGrin) {
+        let cumOpl = 0;
+        for (let i = 0; i < baseSol.segments.length; i += 1) {
+          const seg = baseSol.segments[i];
+          const x1 = ENTRY_X + seg.x1;
+          const z1 = seg.y1;
+          let x2 = ENTRY_X + seg.x2;
+          let z2 = seg.y2;
+          if (amberTrack.length === 0) {
+            amberTrack.push({ x: x1, z: z1, opl: 0 });
+          }
+          if (seg.isExitLeak) {
+            if (!isBent) {
+              const dx = seg.x2 - seg.x1;
+              const dz = seg.y2 - seg.y1;
+              const len = Math.hypot(dx, dz) || 1;
+              const extendLen = Math.max(len, (rBuf - rCore + 1.05) / Math.max(0.18, Math.abs(dz / len)));
+              x2 = x1 + (dx / len) * extendLen;
+              z2 = z1 + (dz / len) * extendLen;
+            }
+            const segLen = Math.hypot(x2 - x1, z2 - z1);
+            cumOpl += Math.max(1.0, nClad) * segLen;
+            amberTrack.push({ x: x2, z: z2, opl: cumOpl, leakedFade: true });
+          } else {
+            const segLen = Math.hypot(x2 - x1, z2 - z1);
+            cumOpl += nCore * segLen;
+            amberTrack.push({ x: x2, z: z2, opl: cumOpl });
+          }
+        }
+        if (baseSol.isGuided && baseSol.exitPos) {
+          oplExitAmber = cumOpl;
+          amberExitPos = { x: ENTRY_X + baseSol.exitPos.x, z: baseSol.exitPos.z };
+          const refrDir = computeExitRefractedDir(baseSol, nCore);
+          if (refrDir) {
+            amberTrack.push({
+              x: amberExitPos.x + refrDir.x * EMERGENT_LEN,
+              z: amberExitPos.z + refrDir.z * EMERGENT_LEN,
+              opl: cumOpl + n0 * EMERGENT_LEN,
+              exitFade: true,
+            });
+          }
+        }
+      } else {
+        for (let i = 0; i < baseSol.curvePoints.length; i += 1) {
+          const pt = baseSol.curvePoints[i];
+          amberTrack.push({ x: ENTRY_X + pt.x, z: pt.z, opl: pt.opl });
+        }
+        const lastOpl = amberTrack.length > 0 ? amberTrack[amberTrack.length - 1].opl : 0;
+        if (baseSol.leakSegment) {
+          const lk = baseSol.leakSegment;
+          const x1 = ENTRY_X + lk.x1;
+          const x2 = ENTRY_X + lk.x2;
+          const segLen = Math.hypot(x2 - x1, lk.z2 - lk.z1);
+          amberTrack.push({
+            x: x2,
+            z: lk.z2,
+            opl: lastOpl + Math.max(1.0, nClad) * segLen,
+            leakedFade: true,
+          });
+        } else if (baseSol.isGuided && baseSol.exitPos) {
+          oplExitAmber = lastOpl;
+          amberExitPos = { x: ENTRY_X + baseSol.exitPos.x, z: baseSol.exitPos.z };
+          const refrDir = computeExitRefractedDir(baseSol, baseSol.exitIndex ?? nCore);
+          if (refrDir) {
+            amberTrack.push({
+              x: amberExitPos.x + refrDir.x * EMERGENT_LEN,
+              z: amberExitPos.z + refrDir.z * EMERGENT_LEN,
+              opl: lastOpl + n0 * EMERGENT_LEN,
+              exitFade: true,
+            });
+          }
+        }
+      }
+
+      const oplSpeed = oplExitEmerald / PULSE_AXIAL_DURATION;
+      const oplMaxEm = emeraldTrack[emeraldTrack.length - 1]?.opl ?? oplExitEmerald;
+      const oplMaxAm = amberTrack[amberTrack.length - 1]?.opl ?? oplExitEmerald;
+      const cycleDuration = Math.max(oplMaxEm, oplMaxAm) / oplSpeed + PULSE_POST_HOLD;
+
+      pulseRaceState = {
+        active: true,
+        emeraldTrack,
+        amberTrack,
+        oplExitEmerald,
+        oplExitAmber,
+        oplSpeed,
+        cycleDuration,
+        emeraldExitPos: { x: axExitX, z: axExitZ },
+        amberExitPos,
+        isGuided: baseSol.isGuided,
+        isGrin,
+        pulseLagNsPerKm,
+      };
+
+      // Reset race cleanly to t = 0 at ENTRY_X when toggled ON or switching Step ↔ GRIN
+      if (!prevShowPulseRace || prevIndexProfile !== indexProfile) {
+        pulseClock = 0;
+        lastTickElapsed = null;
+      } else {
+        pulseClock %= cycleDuration;
+      }
+
+      applyPulseRaceFrame(pulseClock, axisY);
+
+      // Compact floating Pulse Race callout near exit face
+      const raceText = !baseSol.isGuided
+        ? '● 0° Axial (Guided)  ·  ✕ θ₀ Pulse Leaked'
+        : isGrin
+          ? `● 0° Axial  ≈  ● θ₀ GRIN (${formatPulseLag(pulseLagNsPerKm)})`
+          : `● 0° Axial (1st)  ·  ● θ₀ Lag +${formatPulseLag(pulseLagNsPerKm)}`;
+
+      const raceLabelPos = isBent
+        ? new THREE.Vector3(
+            axExitX + axTanX * 1.1 - Math.sin(phiMax) * (rBuf + 0.72),
+            axisY + 0.34,
+            axExitZ + axTanZ * 1.1 + Math.cos(phiMax) * (rBuf + 0.72)
+          )
+        : new THREE.Vector3(EXIT_X + 0.35, axisY + 0.34, rBuf + 0.78);
+
+      pulseRaceLabel = updateSpriteLabel(
+        root,
+        pulseRaceLabel,
+        raceText,
+        {
+          fontSize: 22,
+          color: !baseSol.isGuided ? '#fecdd3' : isGrin ? '#a7f3d0' : '#fde68a',
+          bg: 'rgba(8, 13, 24, 0.88)',
+          borderColor: !baseSol.isGuided
+            ? 'rgba(251, 113, 133, 0.55)'
+            : isGrin
+              ? 'rgba(52, 211, 153, 0.58)'
+              : 'rgba(245, 158, 11, 0.6)',
+          paddingX: 11,
+          paddingY: 5,
+          scale: 0.0092,
+        },
+        raceLabelPos
+      );
+      pulseRaceLabel.visible = true;
+    } else {
+      pulseRaceState = null;
+      if (pulseRaceLabel) pulseRaceLabel.visible = false;
+    }
+
+    prevShowPulseRace = showPulseRace;
+    prevIndexProfile = indexProfile;
+
     // ── HUD Update ──
     let badge;
     if (!baseSol.canGuide) {
       badge = { text: 'INVALID (n_core ≤ n_clad)', tone: 'alert' };
     } else if (baseSol.isGuided) {
-      badge = { text: 'TIR GUIDED', tone: 'good' };
+      badge = { text: isGrin ? 'GRIN GUIDED' : 'TIR GUIDED', tone: 'good' };
     } else if (isBent) {
       badge = { text: 'MACROBEND LEAK', tone: 'alert' };
     } else {
@@ -2030,60 +3372,109 @@ const opticalFibreExperiment = {
 
     let note = '';
     if (!baseSol.canGuide) {
-      note = 'Total internal reflection requires n_core > n_clad. Increase n_core or lower n_clad to form an acceptance cone.';
+      note =
+        'Optical guidance requires n_core > n_clad. Increase n_core or lower n_clad to form an acceptance cone.';
+    } else if (showPulseRace && !baseSol.isGuided) {
+      note = `Pulse Race: Emerald 0° axial pulse remains guided, while the Amber θ₀ = ${theta0.toFixed(0)}° pulse escapes into the cladding (${isBent ? 'macrobending loss' : `exceeds θ_max = ${acceptDeg.toFixed(1)}°`}).`;
+    } else if (showPulseRace && isGrin) {
+      const speedup =
+        stepLagRefNsPerKm && pulseLagNsPerKm > 1e-4
+          ? ` (~${Math.round(stepLagRefNsPerKm / pulseLagNsPerKm)}× less modal dispersion than Step-Index's ${formatPulseLag(stepLagRefNsPerKm)}!)`
+          : '!';
+      note = `Pulse Race (GRIN): Outer lower-n regions speed up the curved Amber pulse (v = c/n(r)), so both pulses arrive almost simultaneously — Pulse Lag Δt/L = ${formatPulseLag(pulseLagNsPerKm)} (~Δ²)${speedup}`;
+    } else if (showPulseRace) {
+      const secFactor = (1 / Math.max(1e-6, Math.cos(baseSol.thetaCore))).toFixed(4);
+      note = `Pulse Race (Step-Index): Emerald 0° pulse travels straight at c/n_core, while Amber zig-zags ${secFactor}× farther (sec θ_core) — lagging by Δt/L = (n_core/c)·(sec θ_core − 1) = ${formatPulseLag(pulseLagNsPerKm)}. Switch to GRIN to equalize arrival!`;
     } else if (isBent && !baseSol.isGuided) {
-      note = `Macrobending loss! Bending the fibre by ${bendAngle.toFixed(0)}° (R = ${baseSol.Rc.toFixed(1)} cm) drops the wall incidence to ${minWallDeg.toFixed(1)}°, below θc (${critDeg.toFixed(1)}°), causing light to escape the outer wall.`;
+      note = isGrin
+        ? `GRIN macrobending loss! Tight bend of ${bendAngle.toFixed(0)}° (R = ${baseSol.Rc.toFixed(1)} cm) shifts the curved trajectory past the outer core edge, so light escapes into the cladding.`
+        : `Macrobending loss! Bending the fibre by ${bendAngle.toFixed(0)}° (R = ${baseSol.Rc.toFixed(1)} cm) drops the wall incidence to ${minWallDeg.toFixed(1)}°, below θc (${critDeg.toFixed(1)}°), causing light to escape the outer wall.`;
     } else if (!baseSol.isGuided) {
-      note = `θ₀ (${theta0.toFixed(0)}°) exceeds θ_max (${acceptDeg.toFixed(1)}°): the wall incidence (${wallDeg.toFixed(1)}°) falls below θc (${critDeg.toFixed(1)}°), so light refracts out into the cladding.`;
+      note = isGrin
+        ? `θ₀ (${theta0.toFixed(0)}°) exceeds θ_max (${acceptDeg.toFixed(1)}°): the GRIN turning amplitude exceeds the core radius, so the ray escapes smoothly into the cladding.`
+        : `θ₀ (${theta0.toFixed(0)}°) exceeds θ_max (${acceptDeg.toFixed(1)}°): the wall incidence (${wallDeg.toFixed(1)}°) falls below θc (${critDeg.toFixed(1)}°), so light refracts out into the cladding.`;
+    } else if (isGrin) {
+      note = isWhite
+        ? `Parabolic GRIN profile (Δ = ${(deltaVal * 100).toFixed(2)}%) continuously refocuses each dispersed wavelength along a smooth sinusoid without sharp wall bounces (Pulse Lag Δt = ${formatPulseLag(pulseLagNsPerKm)}).`
+        : `Parabolic GRIN profile n(r) = n_core√(1 − 2Δ(r/a)²) smoothly curves the ray in a continuous sinusoid (${baseSol.turns} smooth turn${baseSol.turns === 1 ? '' : 's'}, no wall bounces) — cutting Pulse Lag Δt to ${formatPulseLag(pulseLagNsPerKm)} vs ${formatPulseLag(stepLagRefNsPerKm)} in Step-Index!`;
     } else if (isWhite && anyLeaked) {
-      note = 'Near the acceptance or bend-loss edge, chromatic dispersion splits the white beam: wavelengths with different critical angles separate and some leak!';
+      note =
+        'Near the acceptance or bend-loss edge, chromatic dispersion splits the white beam: wavelengths with different critical angles separate and some leak!';
     } else if (isWhite) {
-      note = 'White light disperses via Cauchy indices inside the core, visually separating violet and red rays down the fibre.';
+      note =
+        'White light disperses via Cauchy indices inside the core, visually separating violet and red rays down the fibre.';
     } else if (isBent) {
       note = `Fibre bent by ${bendAngle.toFixed(0)}° (R = ${baseSol.Rc.toFixed(1)} cm). All ${baseSol.bounces} bounce${baseSol.bounces === 1 ? '' : 's'} remain ≥ θc (${critDeg.toFixed(1)}°), with minimum wall angle ${minWallDeg.toFixed(1)}°.`;
     } else if (baseSol.na >= n0) {
       note = `NA (${baseSol.na.toFixed(2)}) ≥ n₀ (${n0.toFixed(2)}): every launch angle up to 90° is accepted into TIR guidance!`;
     } else {
-      note = `Ray enters inside the ±${acceptDeg.toFixed(1)}° acceptance cone and undergoes ${baseSol.bounces} lossless TIR bounce${baseSol.bounces === 1 ? '' : 's'}.`;
+      note = `Ray enters inside the ±${acceptDeg.toFixed(1)}° acceptance cone and undergoes ${baseSol.bounces} lossless TIR bounce${baseSol.bounces === 1 ? '' : 's'} (modal Pulse Lag Δt = ${formatPulseLag(pulseLagNsPerKm)}).`;
     }
+
+    const pulseLagTone =
+      pulseLagNsPerKm === null
+        ? 'rose'
+        : isGrin || pulseLagNsPerKm < 1.0
+          ? 'emerald'
+          : 'amber';
 
     const metrics = [
       { label: 'θ₀', value: `${theta0.toFixed(0)}°` },
       {
         label: 'Acceptance θ_max',
         value: baseSol.canGuide ? `${acceptDeg.toFixed(1)}°` : '—',
-        tone: baseSol.isGuided ? 'accent' : 'alert',
+        tone: baseSol.isGuided ? 'accent' : 'rose',
       },
-      {
-        label: 'Critical θc',
-        value: critDeg !== null ? `${critDeg.toFixed(1)}°` : '—',
-        tone: critDeg !== null ? 'accent' : 'alert',
-      },
+      isGrin
+        ? {
+            label: 'Index Δ',
+            value: baseSol.canGuide ? `${(deltaVal * 100).toFixed(2)}%` : '—',
+            tone: baseSol.canGuide ? 'accent' : 'rose',
+          }
+        : {
+            label: 'Critical θc',
+            value: critDeg !== null ? `${critDeg.toFixed(1)}°` : '—',
+            tone: critDeg !== null ? 'accent' : 'rose',
+          },
       {
         label: 'NA',
         value: baseSol.na.toFixed(3),
-        tone: baseSol.canGuide ? 'accent' : 'alert',
+        tone: baseSol.canGuide ? 'accent' : 'rose',
       },
+      !isGrin
+        ? {
+            label: isBent ? 'Min Wall θ' : 'Wall Angle',
+            value: `${minWallDeg.toFixed(1)}°`,
+            tone: baseSol.isGuided ? '' : 'rose',
+          }
+        : {
+            label: 'GRIN Turns',
+            value: String(baseSol.turns ?? 0),
+          },
+      ...(!isGrin ? [{ label: 'Bounces', value: String(baseSol.bounces) }] : []),
       {
-        label: isBent ? 'Min Wall θ' : 'Wall Angle',
-        value: `${minWallDeg.toFixed(1)}°`,
-        tone: baseSol.isGuided ? '' : 'alert',
+        label: 'Pulse Lag Δt',
+        value: formatPulseLag(pulseLagNsPerKm),
+        tone: pulseLagTone,
       },
-      { label: 'Bounces', value: String(baseSol.bounces) },
     ];
     if (isBent) {
       metrics.push({ label: 'Bend R', value: `${baseSol.Rc.toFixed(1)} cm` });
     }
 
     uiBridge?.setHUD({
-      formulaLatex: '\\text{NA} = n_0 \\sin\\theta_{\\max} = \\sqrt{n_{\\text{core}}^2 - n_{\\text{clad}}^2}',
-      formulaText: 'NA = n₀ sinθ_max = √(n_core² − n_clad²)',
+      formulaLatex: isGrin
+        ? 'n(r) = n_{\\text{core}}\\sqrt{1 - 2\\Delta(r/a)^2},\\quad \\Delta = \\frac{n_{\\text{core}}^2 - n_{\\text{clad}}^2}{2n_{\\text{core}}^2}'
+        : '\\text{NA} = n_0 \\sin\\theta_{\\max} = \\sqrt{n_{\\text{core}}^2 - n_{\\text{clad}}^2}',
+      formulaText: isGrin
+        ? 'n(r) = n_core √(1 − 2Δ(r/a)²),  Δ = (n_core² − n_clad²)/(2n_core²)'
+        : 'NA = n₀ sinθ_max = √(n_core² − n_clad²)',
       badge,
       metrics,
       note,
     });
 
-    // ── Lab Graph Update (3 Interactive Modes) ──
+    // ── Lab Graph Update (4 Interactive Modes: 3 existing + Modal Pulse Lag Δt) ──
     const liveR = entryFresnelReflectance(theta0, n0, nCore);
     const liveTransPct = baseSol.isGuided ? (1 - liveR) * 100 : 0;
 
@@ -2091,7 +3482,7 @@ const opticalFibreExperiment = {
     const transPoints = [];
     for (let a = 0; a <= 75; a += 1) {
       const rEntry = entryFresnelReflectance(a, n0, nCore);
-      const solA = solveFibreRay(a, n0, nCore, nClad, rCore, FIBRE_LEN, bendAngle);
+      const solA = solveFibreRay(a, n0, nCore, nClad, rCore, FIBRE_LEN, bendAngle, indexProfile);
       transPoints.push({ x: a, y: solA.isGuided ? (1 - rEntry) * 100 : 0 });
     }
     const mode0Guides = baseSol.canGuide
@@ -2131,7 +3522,7 @@ const opticalFibreExperiment = {
     const bendPoints = [];
     let firstLossBend = null;
     for (let deg = 0; deg <= 85; deg += 1) {
-      const bSol = solveFibreRay(theta0, n0, nCore, nClad, rCore, FIBRE_LEN, deg);
+      const bSol = solveFibreRay(theta0, n0, nCore, nClad, rCore, FIBRE_LEN, deg, indexProfile);
       const minW = radToDeg(bSol.minWallIncidence);
       bendPoints.push({ x: deg, y: minW });
       if (firstLossBend === null && critDeg !== null && minW < critDeg) {
@@ -2156,14 +3547,48 @@ const opticalFibreExperiment = {
       });
     }
 
+    // Mode 3: Modal Pulse Dispersion Lag Δt/L (ns/km) vs θ₀ — Step-Index vs GRIN comparison
+    const stepLagPoints = [];
+    const grinLagPoints = [];
+    let maxDispY = 50;
+    const maxAnglePlot = baseSol.canGuide ? Math.min(75, Math.ceil(acceptDeg)) : 0;
+    if (baseSol.canGuide && maxAnglePlot > 0) {
+      for (let a = 0; a <= maxAnglePlot; a += 1) {
+        const aRad = degToRad(Math.min(a, acceptDeg));
+        const sinC = (n0 / nCore) * Math.sin(aRad);
+        if (Math.abs(sinC) >= 1) break;
+        const thC = Math.asin(sinC);
+        const sLag = computeModalPulseLagNsPerKm('step', nCore, nClad, thC, true);
+        const gLag = computeModalPulseLagNsPerKm('grin', nCore, nClad, thC, true);
+        if (sLag !== null) {
+          stepLagPoints.push({ x: a, y: sLag });
+          maxDispY = Math.max(maxDispY, sLag);
+        }
+        if (gLag !== null) {
+          grinLagPoints.push({ x: a, y: gLag });
+        }
+      }
+    }
+    const dispYMax = Math.ceil((maxDispY * 1.15) / 20) * 20;
+    const mode3Guides = baseSol.canGuide
+      ? [
+          {
+            x: Math.min(75, acceptDeg),
+            color: 'rgba(251, 191, 36, 0.78)',
+            dash: [4, 3],
+            label: `θ_max = ${acceptDeg.toFixed(1)}°`,
+          },
+        ]
+      : [];
+
     uiBridge?.setGraph({
       modes: [
         {
           tabLabel: 'T vs θ₀',
           title: 'Guided Transmission vs Launch Angle θ₀',
           subtitle: isBent
-            ? `Macrobent fibre (bend = ${bendAngle.toFixed(0)}°, R = ${baseSol.Rc.toFixed(1)} cm)`
-            : 'Fresnel-adjusted power inside the step-index acceptance cone',
+            ? `Macrobent ${isGrin ? 'GRIN' : 'step-index'} fibre (bend = ${bendAngle.toFixed(0)}°, R = ${baseSol.Rc.toFixed(1)} cm)`
+            : `Fresnel-adjusted power inside the ${isGrin ? 'parabolic GRIN' : 'step-index'} acceptance cone`,
           xMin: 0,
           xMax: 75,
           yMin: 0,
@@ -2260,11 +3685,72 @@ const opticalFibreExperiment = {
             color: baseSol.isGuided ? '#34d399' : '#fb7185',
           },
         },
+        {
+          tabLabel: 'Pulse Δt',
+          title: 'Modal Pulse Lag Δt/L: Step-Index vs GRIN',
+          subtitle: 'Amber = Step-Index (sec θ_core − 1) · Emerald = GRIN (~Δ²)',
+          xMin: 0,
+          xMax: 75,
+          yMin: 0,
+          yMax: dispYMax,
+          xTicks: 5,
+          yTicks: 5,
+          formatX: (v) => `${v.toFixed(0)}°`,
+          formatY: (v) => `${v.toFixed(0)}`,
+          xLabel: 'Launch angle θ₀ (°)',
+          yLabel: 'Pulse Lag Δt (ns/km)',
+          badgeText: `Δt = ${formatPulseLag(pulseLagNsPerKm)}`,
+          guides: mode3Guides,
+          series: [
+            {
+              points: stepLagPoints,
+              color: '#f59e0b',
+              width: isGrin ? 1.6 : 2.2,
+              dash: isGrin ? [5, 4] : null,
+              fill: isGrin ? null : 'rgba(245, 158, 11, 0.14)',
+            },
+            {
+              points: grinLagPoints,
+              color: '#34d399',
+              width: isGrin ? 2.2 : 1.6,
+              dash: isGrin ? null : [5, 4],
+              fill: isGrin ? 'rgba(52, 211, 153, 0.16)' : null,
+            },
+          ],
+          currentPoint:
+            pulseLagNsPerKm !== null
+              ? {
+                  x: theta0,
+                  y: pulseLagNsPerKm,
+                  color: isGrin ? '#34d399' : '#f59e0b',
+                }
+              : null,
+        },
       ],
     });
   },
 
+  tick(elapsed, dt) {
+    if (!root || !pulseRaceState || !pulseRaceState.active) return;
+
+    let stepDt = Number.isFinite(dt) ? dt : 0;
+    if (!Number.isFinite(dt)) {
+      stepDt = lastTickElapsed !== null ? Math.max(0, elapsed - lastTickElapsed) : 0;
+    }
+    lastTickElapsed = elapsed;
+    stepDt = Math.min(0.05, Math.max(0, stepDt));
+
+    pulseClock = (pulseClock + stepDt) % pulseRaceState.cycleDuration;
+    applyPulseRaceFrame(pulseClock, BENCH_CONSTANTS.OPTICAL_AXIS_Y);
+  },
+
   dispose(scene) {
+    if (coreSlabMat) coreSlabMat.map = null;
+    if (grinGradientTex) {
+      grinGradientTex.dispose();
+      grinGradientTex = null;
+    }
+
     if (root) {
       scene.remove(root);
       disposeObject3D(root);
@@ -2280,6 +3766,7 @@ const opticalFibreExperiment = {
     coreGlassMat = null;
     coreSlabMat = null;
     coreEdgeMat = null;
+    glowRibbonMat = null;
     cladMat = null;
     cladEdgeMat = null;
 
@@ -2304,8 +3791,23 @@ const opticalFibreExperiment = {
     thetaCArc = null;
 
     rayPool = [];
+    grinRayPool = [];
     hitDotPool = [];
     exitRayPool = [];
+
+    pulseRaceGroup = null;
+    axialRefLine = null;
+    emeraldPulse = null;
+    amberPulse = null;
+    emeraldFinishRing = null;
+    amberFinishRing = null;
+    pulseGapLine = null;
+    pulseRaceLabel = null;
+    pulseRaceState = null;
+    pulseClock = 0;
+    lastTickElapsed = null;
+    prevShowPulseRace = false;
+    prevIndexProfile = null;
 
     coreLabel = null;
     cladLabel = null;

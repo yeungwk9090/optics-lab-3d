@@ -18,15 +18,17 @@ const ARC_SEGMENTS = 36;
 const GROUND_Y = -1.6;
 
 // Mode 1: 3D Arch & Cone (Open-sky outdoor scene)
-const ARCH_EYE_POS = new THREE.Vector3(-7.8, 0.9, 0);
-const ARCH_FEET_POS = new THREE.Vector3(-7.8, GROUND_Y, 0);
-// Scaled so the entire primary (42°) and secondary (51°) arches + observer
-// frame cleanly inside cameraPreset [-8.5, 5.2, 21.5] while preserving exact angles.
-const ARCH_DIST = 8.6;
+// Observer stands on a slightly elevated wooden overlook deck clear of the bottom-left Sky View card.
+const ARCH_FEET_POS = new THREE.Vector3(-5.0, -1.1, 0);
+const ARCH_EYE_POS = new THREE.Vector3(-5.0, 1.4, 0);
+// Scaled so the entire primary (42°) and secondary (51°) arches + observer + Sun
+// frame cleanly inside cameraPreset while preserving exact Descartes angles.
+const ARCH_DIST = 7.4;
 const ARCH_ANGULAR_SEGS = 128;
-const ARCH_RADIAL_SEGS = 18;
+const ARCH_RADIAL_SEGS = 24;
+const ARCH_BAND_RADIAL_SEGS = 12;
 const ARCH_CONE_RAY_COUNT = 6;
-const RAIN_STREAK_COUNT = 160;
+const RAIN_STREAK_COUNT = 240;
 
 // Mode 2: Two-Droplet Color Ordering Diagram
 const TD_PLATFORM_Y = -1.2;
@@ -83,6 +85,9 @@ let archBowPrimaryLabel = null;
 let archBowSecondaryLabel = null;
 let archAlexLabel = null;
 let archSunMarker = null;
+let archSunCoronaInner = null;
+let archSunCoronaOuter = null;
+let archSunBurstSprite = null;
 let archSunRays = [];
 let archSunArrowheads = [];
 let archConeRays = [];
@@ -94,10 +99,22 @@ let archAngleLabel2 = null;
 let archRainLines = null;
 let archRainBase = null;
 let archConeRayGroup = null;
+let archClouds = [];
+let archTerrainGroup = null;
+let archGroundDeck = null;
+let archSkyPlatform = null;
+let archObsLabel = null;
+let archLowerClouds = [];
+let archPolaroidLens = null;
+let archPolaroidRotor = null;
+let archWingNavPort = null;
+let archWingNavStbd = null;
 
 // Mode 2: Two-Droplet references
 let tdSunGroup = null;
 let tdSunCorona = null;
+let tdSunOuterHalo = null;
+let tdSunBurstSprite = null;
 let tdDropTopGroup = null;
 let tdDropBotGroup = null;
 let tdDropTopMat = null;
@@ -136,6 +153,7 @@ let tdBotDropLabel = null;
 
 // Mode 3: Single Droplet references
 let dropletMat = null;
+let dropletFresnelMat = null;
 let rimMat = null;
 let primaryGroup = null;
 let secondaryGroup = null;
@@ -338,6 +356,58 @@ function createMarkerHalo(color, radius = 0.22, opacity = 0.35) {
   return mesh;
 }
 
+/**
+ * Enhanced laser ray with a third soft additive outer bloom aura sheath
+ * for lush dispersed spectral trails in twoDrop and singleDrop modes.
+ */
+const _rayUp = new THREE.Vector3(0, 1, 0);
+const _rayDir = new THREE.Vector3();
+function createSpectralGlowRay(color = 0x38bdf8, radius = 0.03, haloRadius = 0.085, auraRadius = 0.19) {
+  const base = createLaserRay(color, radius, haloRadius);
+  const auraGeom = new THREE.CylinderGeometry(1, 1, 1, 10, 1, false);
+  const auraMat = new THREE.MeshBasicMaterial({
+    color,
+    transparent: true,
+    opacity: 0.12,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+    fog: false,
+  });
+  const aura = new THREE.Mesh(auraGeom, auraMat);
+  aura.renderOrder = 2;
+  base.add(aura);
+
+  // Ensure inner meshes never fog out
+  if (base.userData.core?.material) base.userData.core.material.fog = false;
+  if (base.userData.halo?.material) base.userData.halo.material.fog = false;
+
+  const origSet = base.setEndpoints;
+  base.setEndpoints = (p1, p2, opacity = 1.0, hexColor = null) => {
+    origSet(p1, p2, opacity, hexColor);
+    if (!base.visible) {
+      aura.visible = false;
+      return;
+    }
+    _rayDir.subVectors(p2, p1);
+    const len = _rayDir.length();
+    if (len < 1e-4) {
+      aura.visible = false;
+      return;
+    }
+    aura.visible = true;
+    aura.position.copy(p1).addScaledVector(_rayDir, 0.5);
+    _rayDir.normalize();
+    aura.quaternion.setFromUnitVectors(_rayUp, _rayDir);
+    aura.scale.set(auraRadius, len, auraRadius);
+    auraMat.opacity = Math.min(0.2, 0.12 * opacity);
+    if (hexColor !== null) {
+      auraMat.color.set(hexColor);
+    }
+  };
+  return base;
+}
+
 function replaceLabel(parent, oldSprite, text, position, options) {
   if (oldSprite && oldSprite.userData.labelText === text) {
     oldSprite.position.copy(position);
@@ -362,50 +432,130 @@ function registerTexture(tex) {
 // ─── Procedural Canvas Textures ──────────────────────────────────────
 function createSkyTexture(variant) {
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
+  canvas.width = variant === 'outdoor' ? 1024 : 512;
   canvas.height = 512;
   const ctx = canvas.getContext('2d');
+  const W = canvas.width;
+  const H = canvas.height;
 
-  const g = ctx.createLinearGradient(0, 0, 0, 512);
+  const g = ctx.createLinearGradient(0, 0, 0, H);
   if (variant === 'outdoor') {
-    // Rich dusk-cerulean zenith → misty stormy horizon
-    g.addColorStop(0.0, '#091833');
-    g.addColorStop(0.24, '#133163');
-    g.addColorStop(0.42, '#245896');
-    g.addColorStop(0.505, '#4c80b4');
-    g.addColorStop(0.545, '#6b94bd');
-    g.addColorStop(0.59, '#2a4146');
-    g.addColorStop(1.0, '#101d1d');
+    // Rich painterly atmospheric sky: deep stormy twilight indigo overhead → misty horizon haze
+    g.addColorStop(0.0, '#09132a');
+    g.addColorStop(0.20, '#12264d');
+    g.addColorStop(0.36, '#1f3e6e');
+    g.addColorStop(0.46, '#345d8f');
+    g.addColorStop(0.51, '#587fa6');
+    g.addColorStop(0.545, '#426082');
+    g.addColorStop(0.60, '#1e324a');
+    g.addColorStop(1.0, '#101d30');
   } else if (variant === 'twodrop') {
-    // Slightly softer open daylight-dusk sky so rays, sun & droplets pop
-    g.addColorStop(0.0, '#0a1936');
-    g.addColorStop(0.32, '#133466');
-    g.addColorStop(0.52, '#25528a');
-    g.addColorStop(0.68, '#173257');
-    g.addColorStop(1.0, '#0b182e');
+    // Atmospheric twilight-indigo studio sky so sunlit corona, glass drops & rays pop
+    g.addColorStop(0.0, '#0a162e');
+    g.addColorStop(0.30, '#152e58');
+    g.addColorStop(0.52, '#224578');
+    g.addColorStop(0.72, '#172f52');
+    g.addColorStop(1.0, '#0d1b33');
   } else {
-    // Deep optical slate-navy for high-contrast laser ray tracing
-    g.addColorStop(0.0, '#040a16');
-    g.addColorStop(0.55, '#09162e');
-    g.addColorStop(1.0, '#060c1a');
+    // Deep optical observatory slate-navy for high-contrast laser ray tracing
+    g.addColorStop(0.0, '#070f21');
+    g.addColorStop(0.50, '#10213d');
+    g.addColorStop(1.0, '#081226');
   }
   ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 512, 512);
+  ctx.fillRect(0, 0, W, H);
 
   if (variant === 'outdoor') {
-    // Soft painted high-altitude cloud wisps near horizon
-    for (let i = 0; i < 24; i += 1) {
-      const cx = (i * 73) % 512;
-      const cy = 205 + Math.sin(i * 2.1) * 32;
-      const rx = 55 + (i % 5) * 18;
-      const ry = 10 + (i % 3) * 7;
-      const cg = ctx.createRadialGradient(cx, cy, 2, cx, cy, rx);
-      cg.addColorStop(0, 'rgba(198, 218, 240, 0.14)');
-      cg.addColorStop(1, 'rgba(198, 218, 240, 0.0)');
-      ctx.fillStyle = cg;
+    // Three.js SphereGeometry equirectangular azimuth mapping:
+    // u=0 / u=1 → -X (Sun side behind observer to the left)
+    // u=0.50    → +X (Rainbow / rainstorm curtain side)
+    // u=0.75    → -Z (Directly behind rainbow arch from camera's viewpoint)
+
+    // 1. Dark misty blue-slate storm cloud bands behind the rainbow (+X / -Z: u ≈ 0.42..0.86)
+    const stormWash = ctx.createRadialGradient(W * 0.64, H * 0.44, 18, W * 0.64, H * 0.44, W * 0.34);
+    stormWash.addColorStop(0.0, 'rgba(10, 20, 42, 0.56)');
+    stormWash.addColorStop(0.55, 'rgba(18, 34, 64, 0.34)');
+    stormWash.addColorStop(1.0, 'rgba(18, 34, 64, 0.0)');
+    ctx.fillStyle = stormWash;
+    ctx.fillRect(0, 0, W, H * 0.62);
+
+    // Sweeping horizontal storm strata behind rainbow for dramatic contrast
+    let seed = 4219;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+    for (let i = 0; i < 30; i += 1) {
+      const cx = W * (0.40 + rand() * 0.48);
+      const cy = H * (0.18 + rand() * 0.31);
+      const rx = 75 + rand() * 140;
+      const ry = 10 + rand() * 24;
+      const dark = rand() > 0.32;
+      const sg = ctx.createRadialGradient(cx, cy, 4, cx, cy, rx);
+      sg.addColorStop(0, dark ? 'rgba(14, 26, 52, 0.24)' : 'rgba(116, 150, 188, 0.14)');
+      sg.addColorStop(1, 'rgba(14, 26, 52, 0.0)');
+      ctx.fillStyle = sg;
       ctx.beginPath();
       ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    // 2. Warm golden-amber sunlit scatter behind the observer (-X: wraps seamlessly at x=0 and x=W)
+    for (const sx of [0, W]) {
+      const sunGlowOuter = ctx.createRadialGradient(sx, H * 0.43, 12, sx, H * 0.43, W * 0.32);
+      sunGlowOuter.addColorStop(0.0, 'rgba(255, 226, 158, 0.62)');
+      sunGlowOuter.addColorStop(0.25, 'rgba(251, 182, 102, 0.38)');
+      sunGlowOuter.addColorStop(0.55, 'rgba(218, 134, 96, 0.16)');
+      sunGlowOuter.addColorStop(1.0, 'rgba(218, 134, 96, 0.0)');
+      ctx.fillStyle = sunGlowOuter;
+      ctx.fillRect(0, 0, W, H * 0.65);
+
+      const horizonGold = ctx.createRadialGradient(sx, H * 0.50, 8, sx, H * 0.50, W * 0.24);
+      horizonGold.addColorStop(0.0, 'rgba(255, 238, 196, 0.50)');
+      horizonGold.addColorStop(0.5, 'rgba(245, 174, 98, 0.22)');
+      horizonGold.addColorStop(1.0, 'rgba(245, 174, 98, 0.0)');
+      ctx.fillStyle = horizonGold;
+      ctx.fillRect(0, H * 0.30, W, H * 0.32);
+    }
+
+    // 3. Soft sunlit cirrus wisps wrapped seamlessly across azimuth
+    for (let i = 0; i < 28; i += 1) {
+      const u = rand();
+      const cx = u * W;
+      const cy = H * (0.28 + rand() * 0.20);
+      const rx = 50 + rand() * 90;
+      const ry = 7 + rand() * 14;
+      const nearSun = u < 0.22 || u > 0.82;
+      const col = nearSun ? 'rgba(255, 224, 172, 0.16)' : 'rgba(176, 204, 234, 0.11)';
+      for (const offset of [-W, 0, W]) {
+        const px = cx + offset;
+        if (px + rx < 0 || px - rx > W) continue;
+        const cg = ctx.createRadialGradient(px, cy, 2, px, cy, rx);
+        cg.addColorStop(0, col);
+        cg.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
+        ctx.fillStyle = cg;
+        ctx.beginPath();
+        ctx.ellipse(px, cy, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 4. Gentle atmospheric horizon mist ribbon
+    const mist = ctx.createLinearGradient(0, H * 0.45, 0, H * 0.58);
+    mist.addColorStop(0.0, 'rgba(130, 168, 206, 0.0)');
+    mist.addColorStop(0.45, 'rgba(130, 168, 206, 0.18)');
+    mist.addColorStop(1.0, 'rgba(22, 36, 61, 0.0)');
+    ctx.fillStyle = mist;
+    ctx.fillRect(0, H * 0.45, W, H * 0.14);
+  } else if (variant === 'twodrop') {
+    // Subtle warm sunlight glow on the left + deeper indigo on the right
+    for (const sx of [0, W]) {
+      const warmL = ctx.createRadialGradient(sx, H * 0.38, 10, sx, H * 0.38, W * 0.34);
+      warmL.addColorStop(0.0, 'rgba(253, 210, 128, 0.26)');
+      warmL.addColorStop(0.5, 'rgba(251, 174, 88, 0.09)');
+      warmL.addColorStop(1.0, 'rgba(251, 174, 88, 0.0)');
+      ctx.fillStyle = warmL;
+      ctx.fillRect(0, 0, W, H);
     }
   }
 
@@ -415,40 +565,85 @@ function createSkyTexture(variant) {
   return registerTexture(tex);
 }
 
+/**
+ * Seamless tileable fine grass-blade meadow texture — ZERO polka dots!
+ * Combines subtle organic painterly washes with thousands of delicate grass-blade strokes.
+ */
 function createMeadowTexture() {
+  const size = 512;
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
+  canvas.width = size;
+  canvas.height = size;
   const ctx = canvas.getContext('2d');
 
-  // Subtle radial evening meadow gradient (lush olive-emerald center → moody dusk rim)
-  const rg = ctx.createRadialGradient(256, 256, 18, 256, 256, 256);
-  rg.addColorStop(0.0, '#3a6642');
-  rg.addColorStop(0.32, '#2d5539');
-  rg.addColorStop(0.68, '#1f3e2f');
-  rg.addColorStop(1.0, '#122626');
-  ctx.fillStyle = rg;
-  ctx.fillRect(0, 0, 512, 512);
+  // Neutral-bright lush base (multiplied smoothly with sculpted terrain vertex colors)
+  ctx.fillStyle = '#7fa16e';
+  ctx.fillRect(0, 0, size, size);
 
-  // Organic dappled grass texture
-  let seed = 1337;
+  let seed = 7331;
   const rand = () => {
     seed = (seed * 16807) % 2147483647;
     return (seed - 1) / 2147483646;
   };
-  for (let i = 0; i < 650; i += 1) {
-    const x = rand() * 512;
-    const y = rand() * 512;
-    const r = 4 + rand() * 14;
-    const light = rand() > 0.45;
-    ctx.fillStyle = light ? 'rgba(96, 152, 92, 0.08)' : 'rgba(18, 42, 26, 0.12)';
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
+
+  // Soft low-contrast organic soil/clover tone variations (feathered wide gradients, never dots)
+  for (let i = 0; i < 48; i += 1) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const r = 46 + rand() * 84;
+    const warm = rand() > 0.45;
+    const col = warm ? 'rgba(164, 186, 108, 0.09)' : 'rgba(42, 78, 52, 0.09)';
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        const px = x + ox;
+        const py = y + oy;
+        if (px + r < 0 || px - r > size || py + r < 0 || py - r > size) continue;
+        const rg = ctx.createRadialGradient(px, py, 4, px, py, r);
+        rg.addColorStop(0, col);
+        rg.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
+        ctx.fillStyle = rg;
+        ctx.fillRect(px - r, py - r, r * 2, r * 2);
+      }
+    }
+  }
+
+  // Thousands of fine hair-thin directional grass-blade strokes (seamlessly tile-wrapped)
+  ctx.lineCap = 'round';
+  const palette = [
+    'rgba(62, 108, 66, 0.34)',
+    'rgba(86, 134, 76, 0.32)',
+    'rgba(128, 166, 94, 0.28)',
+    'rgba(168, 188, 112, 0.22)',
+    'rgba(44, 82, 54, 0.30)',
+  ];
+  for (let i = 0; i < 3200; i += 1) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const len = 7 + rand() * 14;
+    const tilt = (rand() - 0.38) * 7.5;
+    const curve = (rand() - 0.5) * 4.5;
+    ctx.strokeStyle = palette[Math.floor(rand() * palette.length)];
+    ctx.lineWidth = 0.7 + rand() * 1.1;
+
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        const sx = x + ox;
+        const sy = y + oy;
+        if (sx < -22 || sx > size + 22 || sy < -22 || sy > size + 22) continue;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.quadraticCurveTo(sx + tilt * 0.5 + curve, sy - len * 0.55, sx + tilt, sy - len);
+        ctx.stroke();
+      }
+    }
   }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(16, 16);
+  tex.anisotropy = 4;
   return registerTexture(tex);
 }
 
@@ -466,14 +661,19 @@ function createWoodTexture() {
     const shade = (row % 2 === 0 ? 8 : -7) + ((row * 13) % 9) - 4;
     ctx.fillStyle = `rgb(${112 + shade}, ${78 + Math.round(shade * 0.7)}, ${50 + Math.round(shade * 0.5)})`;
     ctx.fillRect(0, row * plankH + 1, 256, plankH - 2);
-    // Subtle grain line
     ctx.strokeStyle = 'rgba(42, 26, 14, 0.25)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, row * plankH + plankH * 0.45);
-    ctx.bezierCurveTo(85, row * plankH + plankH * 0.32, 170, row * plankH + plankH * 0.62, 256, row * plankH + plankH * 0.44);
+    ctx.bezierCurveTo(
+      85,
+      row * plankH + plankH * 0.32,
+      170,
+      row * plankH + plankH * 0.62,
+      256,
+      row * plankH + plankH * 0.44
+    );
     ctx.stroke();
-    // Gap shadow
     ctx.fillStyle = 'rgba(28, 16, 8, 0.55)';
     ctx.fillRect(0, row * plankH, 256, 2);
   }
@@ -484,36 +684,189 @@ function createWoodTexture() {
 }
 
 /**
+ * Soft-feathered painterly billowing cloud puff sprite texture.
+ * Multi-lobed organic cumulus shape with sunlit upper-left warmth & cool misty underbelly.
+ */
+function createCloudPuffTexture(sunlitWarm = false) {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  const lobes = [
+    [128, 134, 78, 0.42, false],
+    [82, 136, 62, 0.36, true],
+    [174, 140, 60, 0.32, false],
+    [108, 102, 66, 0.44, true],
+    [152, 108, 58, 0.36, false],
+    [126, 152, 72, 0.28, false],
+  ];
+
+  for (const [cx, cy, r, alpha, isRim] of lobes) {
+    const g = ctx.createRadialGradient(cx - r * 0.18, cy - r * 0.22, r * 0.08, cx, cy, r);
+    if (isRim && sunlitWarm) {
+      g.addColorStop(0.0, `rgba(255, 246, 224, ${alpha})`);
+      g.addColorStop(0.45, `rgba(252, 232, 196, ${alpha * 0.68})`);
+      g.addColorStop(1.0, 'rgba(252, 232, 196, 0.0)');
+    } else if (isRim) {
+      g.addColorStop(0.0, `rgba(248, 250, 255, ${alpha})`);
+      g.addColorStop(0.48, `rgba(222, 234, 248, ${alpha * 0.62})`);
+      g.addColorStop(1.0, 'rgba(200, 218, 240, 0.0)');
+    } else {
+      g.addColorStop(0.0, `rgba(210, 224, 242, ${alpha * 0.92})`);
+      g.addColorStop(0.52, `rgba(148, 172, 204, ${alpha * 0.48})`);
+      g.addColorStop(1.0, 'rgba(116, 142, 178, 0.0)');
+    }
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return registerTexture(tex);
+}
+
+/**
+ * Soft feathery golden sunburst diffraction flare texture for radiant Sun corona.
+ */
+function createSunburstTexture() {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+
+  // Soft inner aureole
+  const core = ctx.createRadialGradient(cx, cy, 4, cx, cy, 96);
+  core.addColorStop(0.0, 'rgba(255, 252, 224, 0.72)');
+  core.addColorStop(0.32, 'rgba(253, 224, 128, 0.28)');
+  core.addColorStop(1.0, 'rgba(251, 191, 36, 0.0)');
+  ctx.fillStyle = core;
+  ctx.fillRect(0, 0, size, size);
+
+  // Feathery tapered radial light shafts (12 alternating long/short beams)
+  ctx.save();
+  ctx.translate(cx, cy);
+  for (let i = 0; i < 12; i += 1) {
+    ctx.save();
+    ctx.rotate((i / 12) * Math.PI * 2);
+    const len = i % 2 === 0 ? 118 : 84;
+    const halfW = i % 2 === 0 ? 11 : 8;
+    const rg = ctx.createLinearGradient(0, 0, len, 0);
+    rg.addColorStop(0.0, 'rgba(255, 248, 204, 0.50)');
+    rg.addColorStop(0.35, 'rgba(253, 224, 110, 0.20)');
+    rg.addColorStop(1.0, 'rgba(251, 191, 36, 0.0)');
+    ctx.fillStyle = rg;
+    ctx.beginPath();
+    ctx.moveTo(0, -halfW * 0.45);
+    ctx.quadraticCurveTo(len * 0.5, -halfW * 0.18, len, 0);
+    ctx.quadraticCurveTo(len * 0.5, halfW * 0.18, 0, halfW * 0.45);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return registerTexture(tex);
+}
+
+/**
  * 1D radial spectrum texture for the 3D rainbow arc shader.
- * reverse = false → Primary (v=0 inner violet → v=1 outer red)
- * reverse = true  → Secondary (v=0 inner red → v=1 outer violet)
+ * reverse = false → Primary (inner pastel supernumerary fringes → vivid violet..red → warm outer halo)
+ * reverse = true  → Secondary (softly feathered reversed red inner → violet outer)
  */
 function createSpectrumBandTexture(reverse = false) {
+  const height = 512;
   const canvas = document.createElement('canvas');
   canvas.width = 4;
-  canvas.height = 256;
+  canvas.height = height;
   const ctx = canvas.getContext('2d');
-  const img = ctx.createImageData(4, 256);
+  const img = ctx.createImageData(4, height);
 
-  for (let py = 0; py < 256; py += 1) {
+  const smooth = (edge0, edge1, x) => {
+    const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+    return t * t * (3 - 2 * t);
+  };
+
+  for (let py = 0; py < height; py += 1) {
     // Canvas y=0 is top (v=1 in UV with flipY=true)
-    const v = 1 - py / 255;
-    const t = reverse ? 1 - v : v;
-    const nm = 400 + t * 280;
-    const rgb = wavelengthToRGB(nm);
+    const v = 1 - py / (height - 1);
 
-    // Smooth atmospheric feather on both inner and outer edges
-    const edgeIn = Math.min(1, v / 0.22);
-    const edgeOut = Math.min(1, (1 - v) / 0.20);
-    const smoothIn = edgeIn * edgeIn * (3 - 2 * edgeIn);
-    const smoothOut = edgeOut * edgeOut * (3 - 2 * edgeOut);
-    const env = smoothIn * smoothOut;
-    const boost = 0.28 + 0.72 * env;
+    let rf = 0;
+    let gf = 0;
+    let bf = 0;
+    let af = 0;
 
-    const r = Math.min(255, Math.round(rgb.r255 * boost * 1.15));
-    const g = Math.min(255, Math.round(rgb.g255 * boost * 1.12));
-    const b = Math.min(255, Math.round(rgb.b255 * boost * 1.15));
-    const a = Math.round(env * 255);
+    if (!reverse) {
+      // Primary Bow mapped across expanded ribbon [r1In - 0.55, r1Out + 0.35]:
+      // v ∈ [0.00, 0.28]: delicate pastel supernumerary fringes just inside violet
+      // v ∈ [0.24, 0.86]: rich luminous main Descartes spectrum (400 nm → 680 nm)
+      // v ∈ [0.80, 1.00]: soft warm crimson-amber outer halo bloom
+      const mainT = (v - 0.24) / (0.86 - 0.24);
+      if (mainT >= -0.08 && mainT <= 1.12) {
+        const clampedT = Math.max(0, Math.min(1, mainT));
+        const nm = 400 + clampedT * 276;
+        const rgb = wavelengthToRGB(nm);
+        const envIn = smooth(0.18, 0.34, v);
+        const envOut = 1.0 - smooth(0.76, 0.96, v);
+        const env = envIn * envOut;
+        // Rich perceptual saturation with gentle warm luminance lift
+        const satBoost = 1.18;
+        const lum = (0.34 + 0.66 * env) * (0.94 + 0.12 * Math.sin(clampedT * Math.PI));
+        rf += rgb.r * lum * satBoost;
+        gf += rgb.g * lum * satBoost;
+        bf += rgb.b * lum * satBoost;
+        af += env * 0.96;
+      }
+
+      // Soft wide luminous rainbow halo envelope
+      const haloEnv = smooth(0.16, 0.54, v) * (1.0 - smooth(0.58, 0.99, v));
+      const haloNm = 415 + Math.max(0, Math.min(1, (v - 0.20) / 0.72)) * 245;
+      const hRgb = wavelengthToRGB(haloNm);
+      rf += hRgb.r * haloEnv * 0.22;
+      gf += hRgb.g * haloEnv * 0.22;
+      bf += hRgb.b * haloEnv * 0.22;
+      af += haloEnv * 0.16;
+
+      // Subtle pastel Airy supernumerary interference fringes just inside violet (v < 0.28)
+      if (v < 0.30) {
+        const distIn = Math.max(0, 0.27 - v) / 0.27; // 0 at violet edge, 1 toward interior
+        const damp = Math.exp(-distIn * 3.1) * smooth(0.01, 0.08, v) * (1.0 - smooth(0.24, 0.30, v));
+        const wave = 0.5 + 0.5 * Math.cos(distIn * Math.PI * 4.4 - 0.4);
+        const fringe = damp * Math.pow(wave, 1.5) * 0.26;
+        // Alternate gentle pastel mint-cyan & soft lavender-rose tints
+        const alt = 0.5 + 0.5 * Math.sin(distIn * Math.PI * 2.2);
+        rf += fringe * (0.68 + 0.26 * alt);
+        gf += fringe * (0.94 - 0.16 * alt);
+        bf += fringe * (0.98 - 0.04 * alt);
+        af += fringe * 0.85;
+      }
+    } else {
+      // Secondary Bow: softer reversed spectrum (red inner v≈0.14 → violet outer v≈0.86)
+      const mainT = Math.max(0, Math.min(1, (v - 0.14) / 0.72));
+      const nm = 672 - mainT * 272;
+      const rgb = wavelengthToRGB(nm);
+      const envIn = smooth(0.02, 0.25, v);
+      const envOut = 1.0 - smooth(0.74, 0.98, v);
+      const env = envIn * envOut;
+      const boost = 0.30 + 0.70 * env;
+      rf = rgb.r * boost * 1.12;
+      gf = rgb.g * boost * 1.10;
+      bf = rgb.b * boost * 1.15;
+      af = env * 0.92;
+    }
+
+    const r = Math.min(255, Math.round(Math.max(0, rf) * 255));
+    const g = Math.min(255, Math.round(Math.max(0, gf) * 255));
+    const b = Math.min(255, Math.round(Math.max(0, bf) * 255));
+    const a = Math.min(255, Math.round(Math.max(0, af) * 255));
 
     for (let px = 0; px < 4; px += 1) {
       const idx = (py * 4 + px) * 4;
@@ -544,12 +897,11 @@ function createVerticalSpectrumBarTexture(reversed = false) {
     ctx.fillStyle = rgb.css;
     ctx.fillRect(0, y, 64, 1);
   }
-  // Subtle rounded glass sheen
   const sheen = ctx.createLinearGradient(0, 0, 64, 0);
-  sheen.addColorStop(0.0, 'rgba(255,255,255,0.28)');
-  sheen.addColorStop(0.28, 'rgba(255,255,255,0.06)');
+  sheen.addColorStop(0.0, 'rgba(255,255,255,0.32)');
+  sheen.addColorStop(0.28, 'rgba(255,255,255,0.08)');
   sheen.addColorStop(0.75, 'rgba(0,0,0,0.05)');
-  sheen.addColorStop(1.0, 'rgba(0,0,0,0.25)');
+  sheen.addColorStop(1.0, 'rgba(0,0,0,0.24)');
   ctx.fillStyle = sheen;
   ctx.fillRect(0, 0, 64, 256);
 
@@ -573,6 +925,191 @@ function createRadialGlowTexture(innerRgba, midRgba, outerRgba = 'rgba(0,0,0,0)'
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return registerTexture(tex);
+}
+
+// ─── Sculpted 3D Meadow Terrain & Distant Misty Mountains ────────────
+function sampleMeadowHeight(x, z) {
+  const distObs = Math.hypot(x - ARCH_FEET_POS.x, z - ARCH_FEET_POS.z);
+  // Keep terrain flat right under the observer's wooden platform posts
+  const obsFlat = Math.max(0, Math.min(1, (distObs - 2.6) / 3.8));
+  const obsSmooth = obsFlat * obsFlat * (3 - 2 * obsFlat);
+
+  const r = Math.hypot(x, z);
+  // Gentle valley undulation near meadow center, rising gracefully into distant hills near horizon
+  const nearRoll =
+    (Math.sin(x * 0.085 + 0.4) * Math.cos(z * 0.075 - 0.3) * 0.22 +
+      Math.sin(x * 0.16 - z * 0.14 + 1.1) * 0.09) *
+    obsSmooth;
+
+  const farT = Math.max(0, Math.min(1, (r - 17.5) / 48.0));
+  const farCurve = farT * farT;
+  const farWave =
+    1.55 +
+    1.05 * Math.sin(x * 0.055 + z * 0.042 + 0.6) +
+    0.65 * Math.cos(x * 0.09 - z * 0.075 - 0.8) +
+    0.35 * Math.sin(x * 0.13 + z * 0.11);
+  const farHills = farCurve * Math.max(0.18, farWave);
+
+  // Keep rainbow footprint valley gently nestled near GROUND_Y so feet dissolve into mist cleanly
+  const archZone = Math.exp(-Math.pow((x - 2.4) / 7.2, 2) - Math.pow(z / 13.5, 2));
+  const localH = Math.max(-0.08, nearRoll * (1 - 0.55 * archZone)) + farHills * (1 - 0.45 * archZone);
+
+  return GROUND_Y + localH;
+}
+
+function createSculptedMeadowTerrain(meadowTex) {
+  const angSegs = 96;
+  const radSegs = 46;
+  const maxR = 76;
+  const vertCount = (angSegs + 1) * (radSegs + 1);
+  const positions = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+  const colors = new Float32Array(vertCount * 3);
+  const indices = [];
+
+  const colSunlit = new THREE.Color(0x6e944b); // Warm sunlit golden-olive meadow
+  const colEmerald = new THREE.Color(0x3a6d45); // Rich lush emerald grass
+  const colDeep = new THREE.Color(0x234937); // Shaded storm-side pine emerald
+  const colMist = new THREE.Color(0x203552); // Atmospheric horizon blend into 0x16243d
+  const tmpCol = new THREE.Color();
+
+  for (let j = 0; j <= radSegs; j += 1) {
+    const tr = j / radSegs;
+    const radius = maxR * Math.pow(tr, 1.42);
+    for (let i = 0; i <= angSegs; i += 1) {
+      const ta = i / angSegs;
+      const theta = ta * Math.PI * 2;
+      const x = Math.cos(theta) * radius;
+      const z = Math.sin(theta) * radius;
+      const y = sampleMeadowHeight(x, z);
+
+      const vi = j * (angSegs + 1) + i;
+      positions[vi * 3] = x;
+      positions[vi * 3 + 1] = y;
+      positions[vi * 3 + 2] = z;
+
+      uvs[vi * 2] = (x + maxR) / (maxR * 2);
+      uvs[vi * 2 + 1] = (z + maxR) / (maxR * 2);
+
+      // Sunlit golden-olive bias on the left (-X) & crests, deep wet emerald under the storm (+X)
+      const sunBias = Math.max(0, Math.min(1, 0.52 - x / 38 + (y - GROUND_Y) * 0.22));
+      const patch = 0.5 + 0.5 * Math.sin(x * 0.11 + z * 0.085) * Math.cos(x * 0.06 - z * 0.09);
+      tmpCol.copy(colDeep).lerp(colEmerald, 0.45 + 0.55 * patch);
+      tmpCol.lerp(colSunlit, sunBias * 0.62);
+
+      // Soft horizon atmospheric perspective toward indigo fog
+      const horizonFade = Math.max(0, Math.min(1, (radius - 30) / 42));
+      tmpCol.lerp(colMist, horizonFade * horizonFade * 0.85);
+
+      colors[vi * 3] = tmpCol.r;
+      colors[vi * 3 + 1] = tmpCol.g;
+      colors[vi * 3 + 2] = tmpCol.b;
+    }
+  }
+
+  for (let j = 0; j < radSegs; j += 1) {
+    for (let i = 0; i < angSegs; i += 1) {
+      const a = j * (angSegs + 1) + i;
+      const b = (j + 1) * (angSegs + 1) + i;
+      const c = (j + 1) * (angSegs + 1) + (i + 1);
+      const d = j * (angSegs + 1) + (i + 1);
+      // Counter-clockwise when viewed from +Y so normals point upward
+      indices.push(a, d, b, b, d, c);
+    }
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geom.setIndex(indices);
+  geom.computeVertexNormals();
+
+  const mat = new THREE.MeshStandardMaterial({
+    map: meadowTex,
+    vertexColors: true,
+    roughness: 0.92,
+    metalness: 0.0,
+  });
+
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.receiveShadow = true;
+  mesh.renderOrder = -2;
+  return mesh;
+}
+
+/**
+ * Panoramic misty blue-purple distant mountain ridge silhouette ring.
+ */
+function createMountainRidgeRing(radius, baseHeight, peakScale, baseHex, crestHex, phaseOffset) {
+  const segs = 168;
+  const vertCount = (segs + 1) * 2;
+  const positions = new Float32Array(vertCount * 3);
+  const colors = new Float32Array(vertCount * 3);
+  const indices = [];
+
+  const cBase = new THREE.Color(baseHex);
+  const cCrest = new THREE.Color(crestHex);
+  const cWarmRim = new THREE.Color(0x6d698c); // Hint of warm sunset-lavender on sun-facing ridges
+  const tmp = new THREE.Color();
+
+  for (let i = 0; i <= segs; i += 1) {
+    const theta = (i / segs) * Math.PI * 2;
+    const x = Math.cos(theta) * radius;
+    const z = Math.sin(theta) * radius;
+
+    // Multi-octave organic alpine ridge silhouette (higher across far -Z/+X vista behind rainbow)
+    const vistaBoost = 0.72 + 0.42 * Math.max(0, -Math.sin(theta) * 0.75 + Math.cos(theta) * 0.55);
+    const ridge =
+      0.48 +
+      0.34 * Math.sin(theta * 3.0 + phaseOffset) +
+      0.24 * Math.sin(theta * 7.0 + phaseOffset * 1.7 + 1.2) +
+      0.14 * Math.sin(theta * 13.0 - phaseOffset * 0.9 + 2.4) +
+      0.07 * Math.cos(theta * 23.0 + phaseOffset * 2.1);
+    const peakY = GROUND_Y + baseHeight + Math.max(0.4, ridge) * peakScale * vistaBoost;
+
+    // Bottom vertex buried neatly below distant terrain
+    const bi = i * 2;
+    positions[bi * 3] = x;
+    positions[bi * 3 + 1] = GROUND_Y - 2.2;
+    positions[bi * 3 + 2] = z;
+    colors[bi * 3] = cBase.r;
+    colors[bi * 3 + 1] = cBase.g;
+    colors[bi * 3 + 2] = cBase.b;
+
+    // Top silhouette ridge vertex
+    const ti = i * 2 + 1;
+    positions[ti * 3] = x;
+    positions[ti * 3 + 1] = peakY;
+    positions[ti * 3 + 2] = z;
+    const sunSide = Math.max(0, -Math.cos(theta));
+    tmp.copy(cCrest).lerp(cWarmRim, sunSide * 0.35);
+    colors[ti * 3] = tmp.r;
+    colors[ti * 3 + 1] = tmp.g;
+    colors[ti * 3 + 2] = tmp.b;
+  }
+
+  for (let i = 0; i < segs; i += 1) {
+    const a = i * 2;
+    const b = a + 1;
+    const c = a + 3;
+    const d = a + 2;
+    indices.push(a, b, d, b, c, d);
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geom.setIndex(indices);
+
+  const mat = new THREE.MeshBasicMaterial({
+    vertexColors: true,
+    side: THREE.DoubleSide,
+    fog: true,
+  });
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.renderOrder = -4;
+  return mesh;
 }
 
 // ─── Reusable 3D Stylized Props ──────────────────────────────────────
@@ -629,7 +1166,6 @@ function createObserverFigure(feetPos, facing = 1) {
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.27, 20, 16), skinMat);
   headGroup.add(head);
 
-  // Hair cap sitting on back-top of head
   const hair = new THREE.Mesh(
     new THREE.SphereGeometry(0.285, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.58),
     hairMat
@@ -638,7 +1174,6 @@ function createObserverFigure(feetPos, facing = 1) {
   hair.position.set(-0.03 * facing, 0.03, 0);
   headGroup.add(hair);
 
-  // Tiny eye markers on facing side
   const eyeMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
   for (const dz of [-0.09, 0.09]) {
     const eye = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 8), eyeMat);
@@ -655,7 +1190,7 @@ function createObserverFigure(feetPos, facing = 1) {
   return g;
 }
 
-function createWoodenPlatform(x, yTop, z, width = 2.6, depth = 2.2, woodTex = null) {
+function createWoodenPlatform(x, yTop, z, width = 2.6, depth = 2.2, woodTex = null, groundY = null) {
   const g = new THREE.Group();
   g.position.set(x, yTop, z);
 
@@ -678,40 +1213,481 @@ function createWoodenPlatform(x, yTop, z, width = 2.6, depth = 2.2, woodTex = nu
   frame.position.y = -0.2;
   g.add(frame);
 
+  // Grounded corner timber support posts when elevated above the meadow
+  if (groundY !== null && yTop > groundY + 0.08) {
+    const postH = yTop - groundY + 0.24;
+    const postGeom = new THREE.BoxGeometry(0.16, postH, 0.16);
+    const hx = width * 0.44;
+    const hz = depth * 0.42;
+    for (const [px, pz] of [
+      [-hx, -hz],
+      [hx, -hz],
+      [-hx, hz],
+      [hx, hz],
+    ]) {
+      const post = new THREE.Mesh(postGeom, trimMat);
+      post.position.set(px, -0.18 - postH * 0.5, pz);
+      g.add(post);
+    }
+    // Small welcoming entry step on the back-left side of the deck
+    const step = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.12, depth * 0.62), deckMat);
+    step.position.set(-width * 0.5 - 0.26, -(yTop - groundY) * 0.52, 0);
+    g.add(step);
+  }
+
   return g;
 }
 
-function createCloudCluster(scale = 1.0, tintHex = 0xdbeafe, shadowHex = 0x64748b) {
+/**
+ * Stylized sleek airplane wing / high-altitude sky viewing platform silhouette.
+ * Shown under the observer's feet when Airplane View (Full 360° Circle) is enabled.
+ */
+function createSkyWingPlatform(feetPos) {
   const g = new THREE.Group();
-  const puffs = [
-    [-1.4, -0.1, 0.0, 0.95, 0.65, 0.75],
-    [-0.55, 0.25, 0.15, 1.2, 0.85, 0.9],
-    [0.5, 0.35, -0.1, 1.35, 0.92, 0.95],
-    [1.45, 0.0, 0.05, 0.95, 0.68, 0.8],
-    [0.0, -0.22, 0.0, 1.8, 0.55, 0.95],
+  g.position.copy(feetPos);
+
+  const wingMat = new THREE.MeshStandardMaterial({
+    color: 0xdce6f2,
+    roughness: 0.34,
+    metalness: 0.42,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    roughness: 0.5,
+    metalness: 0.35,
+  });
+  const deckMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.65,
+    metalness: 0.2,
+  });
+  const accentMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.85,
+    toneMapped: false,
+    fog: false,
+  });
+
+  // Swept airfoil planform extruded vertically to form a sleek aerodynamic airplane wing
+  const wingShape = new THREE.Shape();
+  wingShape.moveTo(1.15, 0.0);
+  wingShape.lineTo(0.28, 2.35);
+  wingShape.lineTo(-0.52, 2.35);
+  wingShape.lineTo(-0.88, 0.0);
+  wingShape.lineTo(-0.52, -2.35);
+  wingShape.lineTo(0.28, -2.35);
+  wingShape.closePath();
+
+  const wingGeom = new THREE.ExtrudeGeometry(wingShape, {
+    depth: 0.14,
+    bevelEnabled: true,
+    bevelThickness: 0.045,
+    bevelSize: 0.055,
+    bevelSegments: 3,
+  });
+  // ExtrudeGeometry builds in XY and extrudes along +Z; rotate so planform lies in XZ plane
+  wingGeom.rotateX(-Math.PI / 2);
+  const wingMesh = new THREE.Mesh(wingGeom, wingMat);
+  wingMesh.position.y = -0.22;
+  g.add(wingMesh);
+
+  // Subtle dark observation deck pad right beneath the observer's shoes
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.06, 1.35), deckMat);
+  pad.position.set(0.05, -0.04, 0);
+  g.add(pad);
+
+  // Sleek tapered under-fuselage cradle fairing
+  const fuselage = new THREE.Mesh(new THREE.CapsuleGeometry(0.26, 1.55, 8, 16), trimMat);
+  fuselage.rotation.z = Math.PI / 2;
+  fuselage.scale.set(0.85, 1.0, 1.25);
+  fuselage.position.set(0.06, -0.34, 0);
+  g.add(fuselage);
+
+  // Glowing sky-blue leading-edge safety rail / telemetry trim
+  const noseArc = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.045, 1.4), accentMat);
+  noseArc.position.set(0.82, -0.05, 0);
+  g.add(noseArc);
+
+  // Sleek upturned winglets at port (-Z) and starboard (+Z) tips
+  const wingletGeom = new THREE.BoxGeometry(0.68, 0.42, 0.06);
+  for (const side of [-1, 1]) {
+    const winglet = new THREE.Mesh(wingletGeom, wingMat);
+    winglet.position.set(-0.14, 0.03, side * 2.38);
+    winglet.rotation.x = side * -0.26;
+    winglet.rotation.y = side * 0.18;
+    g.add(winglet);
+
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.055, 0.075), accentMat);
+    stripe.position.set(-0.12, 0.16, side * 2.41);
+    stripe.rotation.x = side * -0.26;
+    stripe.rotation.y = side * 0.18;
+    g.add(stripe);
+  }
+
+  // Aviation wingtip navigation lights (red port -Z, emerald starboard +Z)
+  archWingNavPort = createMarkerDot(0xf87171, 0.065, 0.95);
+  archWingNavPort.position.set(0.22, 0.18, -2.44);
+  archWingNavStbd = createMarkerDot(0x4ade80, 0.065, 0.95);
+  archWingNavStbd.position.set(0.22, 0.18, 2.44);
+  g.add(archWingNavPort, archWingNavStbd);
+
+  // Soft wispy contrail puffs trailing aft (-X) from wingtips
+  const trailTex = createRadialGlowTexture(
+    'rgba(226, 240, 255, 0.42)',
+    'rgba(186, 218, 250, 0.14)',
+    'rgba(186, 218, 250, 0.0)'
+  );
+  for (const side of [-1, 1]) {
+    for (let k = 0; k < 2; k += 1) {
+      const sp = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: trailTex,
+          transparent: true,
+          opacity: 0.36 - k * 0.12,
+          depthWrite: false,
+          fog: false,
+        })
+      );
+      sp.position.set(-1.35 - k * 1.15, -0.02, side * (2.25 + k * 0.18));
+      sp.scale.set(2.1 + k * 0.9, 0.55 + k * 0.22, 1);
+      sp.renderOrder = 1;
+      g.add(sp);
+    }
+  }
+
+  g.visible = false;
+  return g;
+}
+
+/**
+ * Compact 3D Polaroid filter analyzer disc floating in front of the observer's eye.
+ * Its inner rotor aligns the visible transmission axis grid & arrow to Polaroid Axis φ.
+ */
+function createPolaroidLensProp() {
+  const g = new THREE.Group();
+  const radius = 0.44;
+
+  // Translucent dark-tinted Polaroid glass disc
+  const lensMesh = new THREE.Mesh(
+    new THREE.CircleGeometry(radius, 36),
+    new THREE.MeshBasicMaterial({
+      color: 0x0b162a,
+      transparent: true,
+      opacity: 0.46,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      fog: false,
+    })
+  );
+  lensMesh.renderOrder = 6;
+  g.add(lensMesh);
+
+  // Sleek circular bezel frame
+  const bezel = new THREE.Mesh(
+    new THREE.TorusGeometry(radius, 0.032, 12, 48),
+    new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0c4a6e,
+      emissiveIntensity: 0.45,
+      roughness: 0.3,
+      metalness: 0.65,
+    })
+  );
+  bezel.renderOrder = 7;
+  g.add(bezel);
+
+  // Rotating polarising transmission axis assembly (local +X = transmission axis)
+  const rotor = new THREE.Group();
+  const slatMat = new THREE.LineBasicMaterial({
+    color: 0x94a3b8,
+    transparent: true,
+    opacity: 0.52,
+    depthWrite: false,
+    fog: false,
+  });
+  for (let i = -3; i <= 3; i += 1) {
+    if (i === 0) continue;
+    const y = i * 0.11;
+    const halfX = Math.sqrt(Math.max(0.01, (radius - 0.04) * (radius - 0.04) - y * y));
+    const lineGeom = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(-halfX, y, 0.01),
+      new THREE.Vector3(halfX, y, 0.01),
+    ]);
+    const line = new THREE.Line(lineGeom, slatMat);
+    line.renderOrder = 8;
+    rotor.add(line);
+  }
+
+  // Prominent glowing cyan-white transmission axis bar & double arrowheads
+  const axisMat = new THREE.MeshBasicMaterial({
+    color: 0x7dd3fc,
+    transparent: true,
+    opacity: 0.96,
+    toneMapped: false,
+    fog: false,
+  });
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(radius * 1.56, 0.034, 0.018), axisMat);
+  bar.position.z = 0.015;
+  bar.renderOrder = 9;
+  rotor.add(bar);
+
+  const tipGeom = new THREE.ConeGeometry(0.065, 0.15, 8);
+  const tipPos = new THREE.Mesh(tipGeom, axisMat);
+  tipPos.rotation.z = -Math.PI / 2;
+  tipPos.position.set(radius * 0.84, 0, 0.015);
+  tipPos.renderOrder = 9;
+  const tipNeg = new THREE.Mesh(tipGeom, axisMat);
+  tipNeg.rotation.z = Math.PI / 2;
+  tipNeg.position.set(-radius * 0.84, 0, 0.015);
+  tipNeg.renderOrder = 9;
+  rotor.add(tipPos, tipNeg);
+
+  g.add(rotor);
+  g.visible = false;
+  return { group: g, rotor };
+}
+
+/**
+ * Combines rim-lit vapor-edged volumetric core puffs (soft Fresnel edge fade, golden -X sunlit rim,
+ * cool misty blue-gray belly) + layered translucent painterly radial cloud sprites.
+ */
+function createVolumetricCloudMaterial(sunlitBoost = 1.0) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTopColor: { value: new THREE.Color(sunlitBoost > 1.0 ? 0xfff5e0 : 0xebf3fc) },
+      uSunRimColor: { value: new THREE.Color(0xffdfa8) },
+      uBellyColor: { value: new THREE.Color(0x4b6486) },
+      uSunDir: { value: new THREE.Vector3(-0.82, 0.52, 0.24).normalize() },
+      uOpacity: { value: 0.64 },
+    },
+    vertexShader: `
+      varying vec3 vWorldNormal;
+      varying vec3 vViewNormal;
+      varying vec3 vViewDir;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vec4 mvPos = viewMatrix * wp;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        vViewNormal = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uTopColor;
+      uniform vec3 uSunRimColor;
+      uniform vec3 uBellyColor;
+      uniform vec3 uSunDir;
+      uniform float uOpacity;
+      varying vec3 vWorldNormal;
+      varying vec3 vViewNormal;
+      varying vec3 vViewDir;
+      void main() {
+        vec3 wn = normalize(vWorldNormal);
+        float upFactor = smoothstep(-0.65, 0.72, wn.y);
+        float sunFace = smoothstep(-0.25, 0.85, dot(wn, uSunDir));
+        vec3 col = mix(uBellyColor, uTopColor, upFactor);
+        col = mix(col, uSunRimColor, sunFace * (0.35 + 0.45 * upFactor));
+        // Soft vapor silhouette feathering (zero hard plastic sphere edges!)
+        float facing = abs(dot(normalize(vViewNormal), normalize(vViewDir)));
+        float edgeFeather = pow(facing, 1.35);
+        float alpha = uOpacity * edgeFeather;
+        if (alpha < 0.01) discard;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    fog: false,
+  });
+}
+
+function createVolumetricCloudCluster(scale, sunlitSide, puffTexWarm, puffTexCool) {
+  const g = new THREE.Group();
+  const coreMat = createVolumetricCloudMaterial(sunlitSide ? 1.2 : 0.95);
+
+  // Soft vapor-feathered inner volumetric lobes
+  const coreLobes = [
+    [-1.35, -0.08, 0.05, 1.05, 0.68, 0.78],
+    [-0.45, 0.28, 0.12, 1.28, 0.88, 0.92],
+    [0.58, 0.34, -0.1, 1.38, 0.92, 0.95],
+    [1.48, -0.02, 0.08, 1.0, 0.66, 0.8],
+    [0.05, -0.28, 0.02, 1.95, 0.56, 0.95],
   ];
-  const topMat = new THREE.MeshStandardMaterial({
-    color: tintHex,
-    roughness: 0.95,
-    metalness: 0.0,
-    transparent: true,
-    opacity: 0.86,
-  });
-  const botMat = new THREE.MeshStandardMaterial({
-    color: shadowHex,
-    roughness: 0.98,
-    metalness: 0.0,
-    transparent: true,
-    opacity: 0.72,
-  });
-  puffs.forEach(([px, py, pz, sx, sy, sz], idx) => {
-    const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), idx === 4 ? botMat : topMat);
+  for (const [px, py, pz, sx, sy, sz] of coreLobes) {
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 14), coreMat);
     mesh.position.set(px, py, pz);
     mesh.scale.set(sx, sy, sz);
+    mesh.renderOrder = -1;
     g.add(mesh);
-  });
+  }
+
+  // Layered translucent radial-gradient cloud billboard sprites (golden sunlit rims on -X, cool bellies below)
+  const spriteSpecs = [
+    // [x, y, z, scaleX, scaleY, colorHex, opacity, warmTex]
+    [-1.55, 0.16, 0.22, 3.0, 2.15, sunlitSide ? 0xfff0d0 : 0xfdebd0, 0.42, true],
+    [-0.55, 0.56, 0.28, 3.4, 2.35, sunlitSide ? 0xfff6e2 : 0xf1f5f9, 0.44, true],
+    [0.52, 0.52, 0.15, 3.5, 2.35, 0xe2ecf8, 0.38, false],
+    [1.52, 0.10, 0.10, 2.9, 2.05, 0xcbd9eb, 0.34, false],
+    [-0.35, -0.36, 0.32, 3.6, 1.75, 0x5c769a, 0.36, false],
+    [0.75, -0.38, 0.25, 3.4, 1.65, 0x486284, 0.34, false],
+  ];
+  for (const [px, py, pz, sx, sy, hex, op, warm] of spriteSpecs) {
+    const smat = new THREE.SpriteMaterial({
+      map: warm ? puffTexWarm : puffTexCool,
+      color: hex,
+      transparent: true,
+      opacity: op,
+      depthWrite: false,
+      fog: false,
+    });
+    const sp = new THREE.Sprite(smat);
+    sp.position.set(px, py, pz);
+    sp.scale.set(sx, sy, 1);
+    sp.renderOrder = 0;
+    g.add(sp);
+  }
+
   g.scale.setScalar(scale);
   return g;
+}
+
+/**
+ * Radiant multi-layered Sun assembly (photosphere core + golden chromosphere +
+ * inner aureole + outer atmospheric corona + feathery animated sunburst diffraction flare).
+ */
+function createRadiantSunAssembly(coreRadius, innerHaloScale, outerHaloScale, burstScale) {
+  const group = new THREE.Group();
+
+  const core = new THREE.Mesh(
+    new THREE.SphereGeometry(coreRadius, 28, 22),
+    new THREE.MeshBasicMaterial({ color: 0xfffff2, toneMapped: false, fog: false })
+  );
+  core.renderOrder = 8;
+
+  const chromo = new THREE.Mesh(
+    new THREE.SphereGeometry(coreRadius * 1.18, 24, 18),
+    new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.38,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+      fog: false,
+    })
+  );
+  chromo.renderOrder = 7;
+
+  const innerTex = createRadialGlowTexture(
+    'rgba(255, 252, 220, 0.96)',
+    'rgba(253, 214, 102, 0.48)',
+    'rgba(251, 191, 36, 0.0)'
+  );
+  const innerHalo = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: innerTex,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    })
+  );
+  innerHalo.scale.set(innerHaloScale, innerHaloScale, 1);
+  innerHalo.renderOrder = 7;
+
+  const outerTex = createRadialGlowTexture(
+    'rgba(253, 206, 114, 0.42)',
+    'rgba(245, 158, 72, 0.16)',
+    'rgba(245, 158, 72, 0.0)'
+  );
+  const outerHalo = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: outerTex,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    })
+  );
+  outerHalo.scale.set(outerHaloScale, outerHaloScale, 1);
+  outerHalo.renderOrder = 6;
+
+  const burstTex = createSunburstTexture();
+  const burstSprite = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: burstTex,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    })
+  );
+  burstSprite.scale.set(burstScale, burstScale, 1);
+  burstSprite.renderOrder = 7;
+
+  group.add(outerHalo, burstSprite, innerHalo, chromo, core);
+  return { group, innerHalo, outerHalo, burstSprite };
+}
+
+/**
+ * Crystal-clear Fresnel-rimmed glossy raindrop shell shader + specular glint sprites.
+ */
+function createDropletFresnelMaterial(rimColorHex = 0xbae6fd, rimIntensity = 0.9) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uRimColor: { value: new THREE.Color(rimColorHex) },
+      uCoreTint: { value: new THREE.Color(0x38bdf8) },
+      uIntensity: { value: rimIntensity },
+    },
+    vertexShader: `
+      varying vec3 vViewNormal;
+      varying vec3 vViewDir;
+      void main() {
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewNormal = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uRimColor;
+      uniform vec3 uCoreTint;
+      uniform float uIntensity;
+      varying vec3 vViewNormal;
+      varying vec3 vViewDir;
+      void main() {
+        float ndv = clamp(abs(dot(normalize(vViewNormal), normalize(vViewDir))), 0.0, 1.0);
+        float fresnel = pow(1.0 - ndv, 2.55);
+        float sheen = pow(1.0 - ndv, 5.2);
+        vec3 col = mix(uCoreTint, uRimColor, fresnel) + vec3(0.45, 0.55, 0.65) * sheen;
+        float alpha = (0.04 + 0.76 * fresnel + 0.25 * sheen) * uIntensity;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: false,
+  });
+}
+
+function createGlintSprite(scale, innerRgba = 'rgba(255,255,255,0.96)', midRgba = 'rgba(224,242,254,0.38)') {
+  const tex = createRadialGlowTexture(innerRgba, midRgba, 'rgba(255,255,255,0.0)');
+  const sp = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    })
+  );
+  sp.scale.set(scale, scale * 0.75, 1);
+  sp.renderOrder = 6;
+  return sp;
 }
 
 // ─── Custom 3D Rainbow Arch Ribbon Builder (Exact Ground Clipping) ───
@@ -743,19 +1719,24 @@ function createArchRibbonGeometry(angSegs = ARCH_ANGULAR_SEGS, radSegs = ARCH_RA
   geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geom.setIndex(indices);
+  // Store exact dimensions so updateArchRibbonGeometry ALWAYS matches the vertex buffer stride!
+  geom.userData.angSegs = angSegs;
+  geom.userData.radSegs = radSegs;
   return geom;
 }
 
-function updateArchRibbonGeometry(mesh, center, vAxis, rIn, rOut, maxAlphaAngle = Math.PI * 0.995) {
+function updateArchRibbonGeometry(mesh, center, vAxis, rIn, rOut, maxAlphaAngle = Math.PI) {
+  const angSegs = mesh.geometry.userData.angSegs ?? ARCH_ANGULAR_SEGS;
+  const radSegs = mesh.geometry.userData.radSegs ?? ARCH_RADIAL_SEGS;
   const pos = mesh.geometry.attributes.position;
   let vi = 0;
-  for (let i = 0; i <= ARCH_ANGULAR_SEGS; i += 1) {
-    const t = i / ARCH_ANGULAR_SEGS;
+  for (let i = 0; i <= angSegs; i += 1) {
+    const t = i / angSegs;
     const alpha = -maxAlphaAngle + 2 * maxAlphaAngle * t;
     const ca = Math.cos(alpha);
     const sa = Math.sin(alpha);
-    for (let j = 0; j <= ARCH_RADIAL_SEGS; j += 1) {
-      const vr = j / ARCH_RADIAL_SEGS;
+    for (let j = 0; j <= radSegs; j += 1) {
+      const vr = j / radSegs;
       const r = rIn + (rOut - rIn) * vr;
       const px = center.x + r * ca * vAxis.x;
       const py = center.y + r * ca * vAxis.y;
@@ -768,34 +1749,49 @@ function updateArchRibbonGeometry(mesh, center, vAxis, rIn, rOut, maxAlphaAngle 
   mesh.geometry.computeBoundingSphere();
 }
 
-function createArchBowShaderMaterial(spectrumTex, opacity = 0.85, additive = true) {
+function createArchBowShaderMaterial(spectrumTex, opacity = 0.92, additive = true) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uTex: { value: spectrumTex },
       uOpacity: { value: opacity },
-      uGroundY: { value: GROUND_Y },
+      uClipGroundY: { value: -1.58 },
+      uPolaroidOn: { value: 0.0 },
+      uPolaroidRad: { value: 0.0 },
     },
     vertexShader: `
       varying vec2 vUv;
-      varying float vWorldY;
+      varying vec3 vWorldPos;
       void main() {
         vUv = uv;
         vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldY = wp.y;
+        vWorldPos = wp.xyz;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: `
       uniform sampler2D uTex;
       uniform float uOpacity;
-      uniform float uGroundY;
+      uniform float uClipGroundY;
+      uniform float uPolaroidOn;
+      uniform float uPolaroidRad;
       varying vec2 vUv;
-      varying float vWorldY;
+      varying vec3 vWorldPos;
       void main() {
-        float groundFade = smoothstep(uGroundY - 0.02, uGroundY + 0.65, vWorldY);
+        if (vWorldPos.y < uClipGroundY) discard;
+        float groundFade = smoothstep(uClipGroundY + 0.03, uClipGroundY + 1.03, vWorldPos.y);
         if (groundFade <= 0.002) discard;
         vec4 c = texture2D(uTex, vec2(0.5, vUv.y));
-        gl_FragColor = vec4(c.rgb * groundFade, c.a * uOpacity * groundFade);
+        // Subtle atmospheric bloom lift along radial center
+        float halo = sin(clamp(vUv.y, 0.0, 1.0) * 3.14159265);
+        vec3 col = c.rgb * (1.0 + 0.14 * halo);
+        // Tangential polarisation (~96% polarised along (-sin alpha, cos alpha))
+        float thetaFromTop = (vUv.x * 2.0 - 1.0) * 3.14159265;
+        float alpha = 1.57079633 - thetaFromTop;
+        float tangentAngle = atan(cos(alpha), -sin(alpha));
+        float cosPol = cos(tangentAngle - uPolaroidRad);
+        float polFactor = mix(1.0, 0.06 + 0.94 * (cosPol * cosPol), uPolaroidOn);
+        float outAlpha = c.a * uOpacity * groundFade * polFactor;
+        gl_FragColor = vec4(col * groundFade, outAlpha);
       }
     `,
     side: THREE.DoubleSide,
@@ -806,39 +1802,53 @@ function createArchBowShaderMaterial(spectrumTex, opacity = 0.85, additive = tru
   });
 }
 
-function createSolidBandShaderMaterial(colorHex, opacity = 0.35, innerFeather = 0.08, outerFeather = 0.08) {
+function createSolidBandShaderMaterial(colorHex, opacity = 0.35, innerFeather = 0.16, outerFeather = 0.16, isInterior = false) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color(colorHex) },
       uOpacity: { value: opacity },
-      uGroundY: { value: GROUND_Y },
       uInF: { value: innerFeather },
       uOutF: { value: outerFeather },
+      uIsInterior: { value: isInterior ? 1.0 : 0.0 },
+      uClipGroundY: { value: -1.58 },
     },
     vertexShader: `
       varying vec2 vUv;
-      varying float vWorldY;
+      varying vec3 vWorldPos;
       void main() {
         vUv = uv;
         vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldY = wp.y;
+        vWorldPos = wp.xyz;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: `
       uniform vec3 uColor;
       uniform float uOpacity;
-      uniform float uGroundY;
       uniform float uInF;
       uniform float uOutF;
+      uniform float uIsInterior;
+      uniform float uClipGroundY;
       varying vec2 vUv;
-      varying float vWorldY;
+      varying vec3 vWorldPos;
       void main() {
-        float gFade = smoothstep(uGroundY - 0.02, uGroundY + 0.55, vWorldY);
+        if (vWorldPos.y < uClipGroundY) discard;
+        float gFade = smoothstep(uClipGroundY + 0.03, uClipGroundY + 1.03, vWorldPos.y);
         if (gFade <= 0.002) discard;
         float eIn = uInF > 0.001 ? smoothstep(0.0, uInF, vUv.y) : 1.0;
         float eOut = uOutF > 0.001 ? smoothstep(1.0, 1.0 - uOutF, vUv.y) : 1.0;
-        float a = uOpacity * gFade * eIn * eOut;
+        float profile;
+        if (uIsInterior > 0.5) {
+          // Softly luminous misty sky glow brightening naturally just inside the primary bow
+          float innerMist = 0.58 + 0.42 * smoothstep(0.15, 0.82, vUv.y);
+          profile = innerMist * eOut;
+        } else {
+          // Smooth bell-feathered Alexander's Dark Band with zero harsh boundaries
+          float bell = pow(sin(clamp(vUv.y, 0.0, 1.0) * 3.14159265), 1.25);
+          profile = bell * eIn * eOut;
+        }
+        float a = uOpacity * gFade * profile;
+        if (a <= 0.002) discard;
         gl_FragColor = vec4(uColor, a);
       }
     `,
@@ -851,7 +1861,7 @@ function createSolidBandShaderMaterial(colorHex, opacity = 0.35, innerFeather = 
 
 function createConeShellMesh() {
   // Open-ended subtle translucent cone connecting eyePos to the primary arch rim
-  const segs = 72;
+  const segs = 80;
   const positions = new Float32Array((segs + 1) * 2 * 3);
   const uvs = new Float32Array((segs + 1) * 2 * 2);
   const indices = [];
@@ -876,28 +1886,30 @@ function createConeShellMesh() {
   archConeMat = new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color(0xf87171) },
-      uOpacity: { value: 0.085 },
-      uGroundY: { value: GROUND_Y },
+      uOpacity: { value: 0.075 },
+      uClipGroundY: { value: -1.58 },
     },
     vertexShader: `
       varying vec2 vUv;
-      varying float vWorldY;
+      varying vec3 vWorldPos;
       void main() {
         vUv = uv;
         vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldY = wp.y;
+        vWorldPos = wp.xyz;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: `
       uniform vec3 uColor;
       uniform float uOpacity;
-      uniform float uGroundY;
+      uniform float uClipGroundY;
       varying vec2 vUv;
-      varying float vWorldY;
+      varying vec3 vWorldPos;
       void main() {
-        float gFade = smoothstep(uGroundY - 0.02, uGroundY + 0.55, vWorldY);
-        float lenFade = 0.35 + 0.65 * vUv.y;
+        if (vWorldPos.y < uClipGroundY) discard;
+        float gFade = smoothstep(uClipGroundY + 0.03, uClipGroundY + 1.03, vWorldPos.y);
+        if (gFade <= 0.002) discard;
+        float lenFade = 0.28 + 0.72 * vUv.y;
         gl_FragColor = vec4(uColor, uOpacity * gFade * lenFade);
       }
     `,
@@ -921,7 +1933,7 @@ function updateConeShell(mesh, apex, center, vAxis, radius) {
     const t = i / segs;
     const alpha = -Math.PI + 2 * Math.PI * t;
     const px = center.x + radius * Math.cos(alpha) * vAxis.x;
-    const py = Math.max(GROUND_Y - 0.05, center.y + radius * Math.cos(alpha) * vAxis.y);
+    const py = center.y + radius * Math.cos(alpha) * vAxis.y;
     const pz = center.z + radius * Math.sin(alpha);
     pos.setXYZ(i * 2, apex.x, apex.y, apex.z);
     pos.setXYZ(i * 2 + 1, px, py, pz);
@@ -930,16 +1942,50 @@ function updateConeShell(mesh, apex, center, vAxis, radius) {
   mesh.geometry.computeBoundingSphere();
 }
 
-function createArrowheadCone(color = 0xfef08a, radius = 0.13, height = 0.36) {
+function createArrowheadCone(color = 0xfef08a, radius = 0.12, height = 0.34) {
   const mesh = new THREE.Mesh(
     new THREE.ConeGeometry(radius, height, 10),
-    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, toneMapped: false, fog: false })
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.92, toneMapped: false, fog: false })
   );
   mesh.renderOrder = 10;
   return mesh;
 }
 
 // ─── Sky / Observer Preview Canvas ───────────────────────────────────
+function drawSkyPreviewPill(ctx, text, x, y, align, dotColor, borderColor, textColor) {
+  ctx.save();
+  ctx.font = "600 8.5px 'JetBrains Mono', monospace";
+  const textW = ctx.measureText(text).width;
+  const padX = 5;
+  const dotSpace = dotColor ? 8 : 0;
+  const pillW = Math.ceil(textW + padX * 2 + dotSpace);
+  const pillH = 14;
+  let rx = x;
+  if (align === 'right') rx = x - pillW;
+  else if (align === 'center') rx = x - pillW * 0.5;
+
+  ctx.fillStyle = 'rgba(7, 14, 28, 0.82)';
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  ctx.roundRect(rx, y, pillW, pillH, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  if (dotColor) {
+    ctx.fillStyle = dotColor;
+    ctx.beginPath();
+    ctx.arc(rx + padX + 2.5, y + pillH * 0.5, 2.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = textColor;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, rx + padX + dotSpace, y + pillH * 0.5 + 0.5);
+  ctx.restore();
+}
+
 function drawSkyPreview(ctx, w, h, params, bounds, metrics) {
   ctx.clearRect(0, 0, w, h);
 
@@ -947,192 +1993,356 @@ function drawSkyPreview(ctx, w, h, params, bounds, metrics) {
   const showPrimary = params.rainbowOrder === 'primary' || params.rainbowOrder === 'both';
   const showSecondary = params.rainbowOrder === 'secondary' || params.rainbowOrder === 'both';
   const nRef = params.nWater;
+  const isFullCircle = params.sceneMode === 'arch3d' && Boolean(params.highAltitude);
+  const isPolaroid = params.sceneMode === 'arch3d' && Boolean(params.polaroidView);
+  const polaroidDeg = params.polaroidAngle ?? 0;
+  const polaroidRad = degToRad(polaroidDeg);
 
-  // Sky background gradient
+  // Atmospheric twilight-storm sky gradient
   const bg = ctx.createLinearGradient(0, 0, 0, h);
-  bg.addColorStop(0, '#071429');
-  bg.addColorStop(0.55, '#12305c');
-  bg.addColorStop(1, '#264d7d');
+  if (isFullCircle) {
+    bg.addColorStop(0.0, '#071124');
+    bg.addColorStop(0.42, '#132d56');
+    bg.addColorStop(0.75, '#1e426f');
+    bg.addColorStop(1.0, '#0c1c36');
+  } else {
+    bg.addColorStop(0.0, '#09152c');
+    bg.addColorStop(0.52, '#16335e');
+    bg.addColorStop(0.84, '#2a507d');
+    bg.addColorStop(1.0, '#172e28');
+  }
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, w, h);
 
-  const horizonY = h * 0.88;
-  const antiX = w * 0.5;
-  const maxVisibleDeg = 60;
-  const degToPx = Math.min(w * 0.47, horizonY - 8) / maxVisibleDeg;
+  if (isPolaroid) {
+    // Subtle dark polariser lens tint so contrast pops realistically
+    ctx.fillStyle = 'rgba(3, 8, 20, 0.18)';
+    ctx.fillRect(0, 0, w, h);
+  }
 
-  // In arch3d, lower the anti-solar point below the horizon as Sun climbs
+  const horizonY = h * 0.86;
+  const antiX = w * 0.5;
+  const maxVisibleDeg = 64;
   const sunAltOffset = params.sceneMode === 'arch3d' ? params.sunAltitude : 0;
-  const antiY = horizonY + sunAltOffset * degToPx;
+
+  let degToPx;
+  let antiY;
+  if (isFullCircle) {
+    antiY = h * 0.52;
+    degToPx = Math.min(w * 0.44, antiY - 22, h - antiY - 18) / 57;
+  } else {
+    degToPx = Math.min(w * 0.46, horizonY - 26) / maxVisibleDeg;
+    // In arch3d, lower the anti-solar point below the horizon as Sun climbs
+    antiY = horizonY + sunAltOffset * degToPx;
+  }
 
   const { phi1Red, phi1Violet, phi2Red, phi2Violet } = bounds;
 
-  // Clip sky above horizon
+  // Clip sky strictly above horizon when grounded; unclipped full sky in Airplane View
   ctx.save();
-  ctx.beginPath();
-  ctx.rect(0, 0, w, horizonY + 1);
-  ctx.clip();
+  if (!isFullCircle) {
+    ctx.beginPath();
+    ctx.rect(0, 0, w, horizonY + 1);
+    ctx.clip();
+  }
+
+  const arcStart = isFullCircle ? 0 : Math.PI;
+  const arcEnd = isFullCircle ? Math.PI * 2 : 0;
 
   // Brightened sky inside Primary Bow
-  if (Number.isFinite(phi1Violet) && phi1Violet > 1) {
+  if (showPrimary && Number.isFinite(phi1Violet) && phi1Violet > 1) {
     const innerR = Math.max(1, phi1Violet * degToPx);
     const brightGrad = ctx.createRadialGradient(antiX, antiY, 0, antiX, antiY, innerR);
-    brightGrad.addColorStop(0, 'rgba(186, 224, 255, 0.24)');
-    brightGrad.addColorStop(0.8, 'rgba(147, 197, 253, 0.16)');
-    brightGrad.addColorStop(1, 'rgba(147, 197, 253, 0.08)');
+    brightGrad.addColorStop(0, 'rgba(196, 230, 255, 0.25)');
+    brightGrad.addColorStop(0.82, 'rgba(147, 197, 253, 0.17)');
+    brightGrad.addColorStop(1, 'rgba(147, 197, 253, 0.04)');
     ctx.fillStyle = brightGrad;
     ctx.beginPath();
-    ctx.arc(antiX, antiY, innerR, Math.PI, 0, false);
+    ctx.arc(antiX, antiY, innerR, arcStart, arcEnd, false);
     ctx.fill();
   }
 
   // Alexander's Dark Band strictly between φ₁_red and φ₂_red
-  if (Number.isFinite(phi1Red) && Number.isFinite(phi2Red) && phi2Red > phi1Red) {
+  if (showPrimary && showSecondary && Number.isFinite(phi1Red) && Number.isFinite(phi2Red) && phi2Red > phi1Red) {
     const rIn = phi1Red * degToPx;
     const rOut = phi2Red * degToPx;
-    ctx.strokeStyle = 'rgba(2, 6, 16, 0.64)';
+    ctx.strokeStyle = 'rgba(3, 8, 22, 0.64)';
     ctx.lineWidth = Math.max(2, rOut - rIn);
     ctx.beginPath();
-    ctx.arc(antiX, antiY, 0.5 * (rIn + rOut), Math.PI, 0, false);
+    ctx.arc(antiX, antiY, 0.5 * (rIn + rOut), arcStart, arcEnd, false);
     ctx.stroke();
   }
 
+  const strokeModulatedArc = (radius, r255, g255, b255, baseAlpha, lineWidth) => {
+    ctx.lineWidth = lineWidth;
+    if (!isPolaroid) {
+      ctx.strokeStyle = `rgba(${r255}, ${g255}, ${b255}, ${baseAlpha})`;
+      ctx.beginPath();
+      ctx.arc(antiX, antiY, radius, arcStart, arcEnd, false);
+      ctx.stroke();
+      return;
+    }
+    // Mirror exact tangential polarisation Malus's law around the arc
+    const segs = isFullCircle ? 72 : 36;
+    const aBegin = isFullCircle ? 0 : Math.PI;
+    const aSpan = isFullCircle ? Math.PI * 2 : Math.PI;
+    const overlap = 0.015;
+    for (let k = 0; k < segs; k += 1) {
+      const a0 = aBegin + (k / segs) * aSpan;
+      const a1 = aBegin + ((k + 1) / segs) * aSpan;
+      const aMid = 0.5 * (a0 + a1);
+      // Canvas +y is downward → sky azimuth α (CCW from +right, +y UP) is -aMid
+      const alpha = -aMid;
+      const tangentAngle = Math.atan2(Math.cos(alpha), -Math.sin(alpha));
+      const polFactor = 0.06 + 0.94 * Math.pow(Math.cos(tangentAngle - polaroidRad), 2);
+      ctx.strokeStyle = `rgba(${r255}, ${g255}, ${b255}, ${(baseAlpha * polFactor).toFixed(4)})`;
+      ctx.beginPath();
+      ctx.arc(antiX, antiY, radius, a0 - overlap, a1 + overlap, false);
+      ctx.stroke();
+    }
+  };
+
   const drawSpectralArc = (order, alphaScale) => {
     if (isWhite) {
-      const steps = 26;
+      const steps = 28;
       const samples = whiteLightSamples(steps, 400, 680);
       const bandPx = Math.max(1.2, 0.36 * degToPx);
       for (const s of samples) {
         const phi = descartesAngleDeg(nRef, s.nm, order);
         if (!Number.isFinite(phi) || phi <= 0.5 || phi > maxVisibleDeg + 6) continue;
-        ctx.strokeStyle = `rgba(${s.rgb.r255}, ${s.rgb.g255}, ${s.rgb.b255}, ${0.56 * alphaScale})`;
-        ctx.lineWidth = bandPx;
-        ctx.beginPath();
-        ctx.arc(antiX, antiY, phi * degToPx, Math.PI, 0, false);
-        ctx.stroke();
+        strokeModulatedArc(phi * degToPx, s.rgb.r255, s.rgb.g255, s.rgb.b255, 0.6 * alphaScale, bandPx);
       }
     } else {
       const monoRgb = wavelengthToRGB(params.wavelength);
       const phi = descartesAngleDeg(nRef, params.wavelength, order);
       if (Number.isFinite(phi) && phi > 0.5) {
-        ctx.strokeStyle = `rgba(${monoRgb.r255}, ${monoRgb.g255}, ${monoRgb.b255}, ${0.28 * alphaScale})`;
-        ctx.lineWidth = 6;
-        ctx.beginPath();
-        ctx.arc(antiX, antiY, phi * degToPx, Math.PI, 0, false);
-        ctx.stroke();
-        ctx.strokeStyle = `rgba(${monoRgb.r255}, ${monoRgb.g255}, ${monoRgb.b255}, ${0.95 * alphaScale})`;
-        ctx.lineWidth = 2.2;
-        ctx.beginPath();
-        ctx.arc(antiX, antiY, phi * degToPx, Math.PI, 0, false);
-        ctx.stroke();
+        strokeModulatedArc(phi * degToPx, monoRgb.r255, monoRgb.g255, monoRgb.b255, 0.28 * alphaScale, 6);
+        strokeModulatedArc(phi * degToPx, monoRgb.r255, monoRgb.g255, monoRgb.b255, 0.95 * alphaScale, 2.2);
       }
     }
   };
 
-  drawSpectralArc(1, showPrimary ? 1.0 : 0.22);
-  drawSpectralArc(2, showSecondary ? 0.54 : 0.14);
+  drawSpectralArc(1, showPrimary ? 1.0 : 0.2);
+  drawSpectralArc(2, showSecondary ? 0.56 : 0.14);
 
-  // Subtle dashed guide rings
+  // Subtle dashed reference rings
   ctx.setLineDash([2, 3]);
   ctx.lineWidth = 0.8;
-  ctx.strokeStyle = 'rgba(226, 232, 240, 0.22)';
+  ctx.strokeStyle = 'rgba(226, 232, 240, 0.2)';
   for (const ang of [phi1Red, phi2Red]) {
     if (!Number.isFinite(ang)) continue;
     ctx.beginPath();
-    ctx.arc(antiX, antiY, ang * degToPx, Math.PI * 1.1, Math.PI * 1.9, false);
+    if (isFullCircle) {
+      ctx.arc(antiX, antiY, ang * degToPx, 0, Math.PI * 2, false);
+    } else {
+      ctx.arc(antiX, antiY, ang * degToPx, Math.PI * 1.1, Math.PI * 1.9, false);
+    }
     ctx.stroke();
   }
   ctx.setLineDash([]);
 
-  // Single droplet live markers OR arch apex labels
+  // Non-overlapping callouts & compact legend pills
   if (params.sceneMode === 'singleDrop') {
     const markerAngle = -0.92;
     const markerColor = isWhite ? '#f8fafc' : wavelengthToRGB(params.wavelength).hexString;
-    const drawMarker = (phi, label, ringColor) => {
+    const p1Y = Number.isFinite(metrics.phi1Active) ? antiY + Math.sin(markerAngle) * metrics.phi1Active * degToPx : -99;
+    const p2Y = Number.isFinite(metrics.phi2Active) ? antiY + Math.sin(markerAngle) * metrics.phi2Active * degToPx : -99;
+    const closeTogether = showPrimary && showSecondary && Math.abs(p1Y - p2Y) < 13;
+
+    const drawMarker = (phi, label, ringColor, yNudge = 0) => {
       if (!Number.isFinite(phi) || phi < 0 || phi > maxVisibleDeg + 2) return;
       const mx = antiX + Math.cos(markerAngle) * phi * degToPx;
       const my = antiY + Math.sin(markerAngle) * phi * degToPx;
-      if (my < 6 || my > horizonY) return;
+      if (my < 10 || my > horizonY - 2) return;
       ctx.fillStyle = 'rgba(255,255,255,0.22)';
       ctx.beginPath();
-      ctx.arc(mx, my, 6, 0, Math.PI * 2);
+      ctx.arc(mx, my, 5.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = ringColor;
       ctx.beginPath();
-      ctx.arc(mx, my, 3, 0, Math.PI * 2);
+      ctx.arc(mx, my, 2.8, 0, Math.PI * 2);
       ctx.fill();
-      ctx.font = "600 9.5px 'JetBrains Mono', monospace";
+      ctx.font = "600 9px 'JetBrains Mono', monospace";
       ctx.fillStyle = '#f8fafc';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, mx + 7, my);
+      ctx.fillText(label, mx + 7, Math.max(10, Math.min(horizonY - 7, my + yNudge)));
     };
-    if (showPrimary) drawMarker(metrics.phi1Active, `φ₁ ${metrics.phi1Active.toFixed(1)}°`, markerColor);
-    if (showSecondary) drawMarker(metrics.phi2Active, `φ₂ ${metrics.phi2Active.toFixed(1)}°`, '#fbbf24');
+    if (showPrimary) drawMarker(metrics.phi1Active, `φ₁ ${metrics.phi1Active.toFixed(1)}°`, markerColor, closeTogether ? 5 : 0);
+    if (showSecondary) drawMarker(metrics.phi2Active, `φ₂ ${metrics.phi2Active.toFixed(1)}°`, '#fbbf24', closeTogether ? -6 : 0);
   } else {
-    ctx.font = "600 9px 'JetBrains Mono', monospace";
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'bottom';
+    // Compact top legend pills (left = Primary, right = Secondary) — guaranteed zero overlap!
     if (showPrimary && Number.isFinite(phi1Red)) {
-      const topY = antiY - phi1Red * degToPx;
-      if (topY > 14 && topY < horizonY - 2) {
-        ctx.fillStyle = 'rgba(254, 202, 202, 0.95)';
-        ctx.fillText(`Primary ${(phi1Red - sunAltOffset).toFixed(0)}° alt`, antiX, Math.max(14, topY + 12));
-      }
+      const pTxt =
+        params.sceneMode === 'arch3d' && !isFullCircle
+          ? `1° ${Math.max(0, phi1Red - sunAltOffset).toFixed(0)}° alt`
+          : `1° ${phi1Red.toFixed(1)}°`;
+      drawSkyPreviewPill(ctx, pTxt, 5, 5, 'left', '#f87171', 'rgba(248, 113, 113, 0.5)', '#fecaca');
     }
     if (showSecondary && Number.isFinite(phi2Red)) {
-      const topY2 = antiY - phi2Red * degToPx;
-      if (topY2 > 10 && topY2 < horizonY - 2) {
-        ctx.fillStyle = 'rgba(253, 224, 71, 0.88)';
-        ctx.fillText(`2° ${(phi2Red - sunAltOffset).toFixed(0)}°`, antiX, Math.max(11, topY2 - 3));
-      }
+      const sTxt =
+        params.sceneMode === 'arch3d' && !isFullCircle
+          ? `2° ${Math.max(0, phi2Red - sunAltOffset).toFixed(0)}° alt`
+          : `2° ${phi2Red.toFixed(1)}°`;
+      drawSkyPreviewPill(ctx, sTxt, w - 5, 5, 'right', '#fbbf24', 'rgba(250, 204, 21, 0.45)', '#fef08a');
     }
-    if (showPrimary && showSecondary && Number.isFinite(phi1Red) && Number.isFinite(phi2Red)) {
-      const bandY = antiY - 0.5 * (phi1Red + phi2Red) * degToPx;
-      if (bandY > 16 && bandY < horizonY - 12) {
-        ctx.font = "500 8px 'Inter', sans-serif";
-        ctx.fillStyle = 'rgba(148, 163, 184, 0.82)';
-        ctx.fillText("Alexander's Band", antiX, bandY + 3);
+
+    if (isFullCircle) {
+      // Center anti-solar crosshair inside the complete 360° concentric circles
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(antiX, antiY, 3.2, 0, Math.PI * 2);
+      ctx.moveTo(antiX - 6, antiY);
+      ctx.lineTo(antiX + 6, antiY);
+      ctx.moveTo(antiX, antiY - 6);
+      ctx.lineTo(antiX, antiY + 6);
+      ctx.stroke();
+
+      ctx.font = "500 8px 'Inter', sans-serif";
+      ctx.fillStyle = 'rgba(186, 230, 253, 0.82)';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText('Anti-solar', antiX, antiY + 6);
+    } else {
+      // Clean Alexander's Band callout positioned above the secondary bow with a delicate pointer
+      if (showPrimary && showSecondary && Number.isFinite(phi1Red) && Number.isFinite(phi2Red) && phi2Red > phi1Red) {
+        const bandR = 0.5 * (phi1Red + phi2Red) * degToPx;
+        const bandTopY = antiY - bandR;
+        if (bandTopY < horizonY - 6 && bandTopY > 36) {
+          const pillY = 23;
+          drawSkyPreviewPill(
+            ctx,
+            "Alexander's Band",
+            antiX,
+            pillY,
+            'center',
+            null,
+            'rgba(148, 163, 184, 0.36)',
+            '#cbd5e1'
+          );
+          // Subtle dotted leader down into the dark band center
+          ctx.save();
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.5)';
+          ctx.lineWidth = 0.85;
+          ctx.setLineDash([2, 2]);
+          ctx.beginPath();
+          ctx.moveTo(antiX, pillY + 14);
+          ctx.lineTo(antiX, bandTopY);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = '#94a3b8';
+          ctx.beginPath();
+          ctx.arc(antiX, bandTopY, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // Subtle interior sky brightness label when arch has generous clearance above horizon
+      if (showPrimary && Number.isFinite(phi1Violet)) {
+        const innerTopY = antiY - phi1Violet * degToPx;
+        if (horizonY - innerTopY > 26) {
+          ctx.font = "500 8px 'Inter', sans-serif";
+          ctx.fillStyle = 'rgba(219, 234, 254, 0.72)';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'bottom';
+          ctx.fillText('Brighter interior', antiX, horizonY - 5);
+        }
       }
     }
   }
 
-  // If primary sunk below horizon in arch3d, show concise indicator
-  if (params.sceneMode === 'arch3d' && Number.isFinite(phi1Red) && sunAltOffset >= phi1Red) {
+  // If primary sunk below horizon in grounded arch3d, show concise indicator
+  if (params.sceneMode === 'arch3d' && !isFullCircle && Number.isFinite(phi1Red) && sunAltOffset >= phi1Red) {
     ctx.font = "600 9.5px 'Inter', sans-serif";
-    ctx.fillStyle = 'rgba(252, 165, 165, 0.92)';
+    ctx.fillStyle = 'rgba(252, 165, 165, 0.95)';
     ctx.textAlign = 'center';
-    ctx.fillText('Primary bow below horizon!', antiX, horizonY - 12);
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('Primary bow below horizon!', antiX, horizonY - 8);
+  }
+
+  // Compact Polaroid Axis indicator dial when Polaroid Filter is active
+  if (isPolaroid) {
+    const dialR = 11.5;
+    const dialX = w - dialR - 7;
+    const dialY = isFullCircle ? h - dialR - 17 : horizonY - dialR - 6;
+    ctx.save();
+    ctx.fillStyle = 'rgba(7, 15, 30, 0.84)';
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.78)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.arc(dialX, dialY, dialR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Transmission axis double arrow (canvas -y is UP → dx = cos φ, dy = -sin φ)
+    const dx = Math.cos(polaroidRad) * (dialR - 3);
+    const dy = -Math.sin(polaroidRad) * (dialR - 3);
+    ctx.strokeStyle = '#7dd3fc';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(dialX - dx, dialY - dy);
+    ctx.lineTo(dialX + dx, dialY + dy);
+    ctx.stroke();
+    ctx.fillStyle = '#e0f2fe';
+    ctx.beginPath();
+    ctx.arc(dialX + dx, dialY + dy, 1.8, 0, Math.PI * 2);
+    ctx.arc(dialX - dx, dialY - dy, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.font = "600 8px 'JetBrains Mono', monospace";
+    ctx.fillStyle = '#bae6fd';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`φ=${Math.round(polaroidDeg)}°`, dialX - dialR - 4, dialY + 0.5);
+    ctx.restore();
   }
 
   ctx.restore();
 
-  // Soft meadow ground strip
-  ctx.fillStyle = '#152c22';
-  ctx.fillRect(0, horizonY + 1, w, h - horizonY);
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.4)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(0, horizonY + 0.5);
-  ctx.lineTo(w, horizonY + 0.5);
-  ctx.stroke();
+  if (isFullCircle) {
+    // Full-sky bottom caption (no horizon strip!)
+    ctx.font = "500 8.5px 'Inter', sans-serif";
+    ctx.fillStyle = '#cbd5e1';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    const caption = isPolaroid
+      ? `Airplane View · 360° Circle · Polaroid φ=${Math.round(polaroidDeg)}°`
+      : 'Airplane View · Complete 360° Rainbow Cone';
+    ctx.fillText(caption, antiX, h - 4);
+  } else {
+    // Soft meadow horizon silhouette strip
+    const groundGrad = ctx.createLinearGradient(0, horizonY, 0, h);
+    groundGrad.addColorStop(0, '#1f3e2e');
+    groundGrad.addColorStop(1, '#10231b');
+    ctx.fillStyle = groundGrad;
+    ctx.fillRect(0, horizonY + 1, w, h - horizonY);
 
-  // Anti-solar marker on horizon (or arrow downward when sunk below)
-  if (antiY <= horizonY + 6) {
-    ctx.strokeStyle = 'rgba(125, 211, 252, 0.8)';
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.42)';
+    ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.arc(antiX, horizonY, 3, 0, Math.PI * 2);
+    ctx.moveTo(0, horizonY + 0.5);
+    ctx.lineTo(w, horizonY + 0.5);
     ctx.stroke();
+
+    // Anti-solar marker on horizon
+    if (antiY <= horizonY + 6) {
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
+      ctx.beginPath();
+      ctx.arc(antiX, horizonY, 2.8, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.font = "500 8.5px 'Inter', sans-serif";
+    ctx.fillStyle = '#cbd5e1';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    const caption =
+      params.sceneMode === 'arch3d'
+        ? `Anti-solar point (${sunAltOffset}° below horizon)`
+        : 'Anti-solar point (Sun behind observer)';
+    ctx.fillText(caption, antiX, horizonY + 5);
   }
-  ctx.font = "500 8.5px 'Inter', sans-serif";
-  ctx.fillStyle = '#cbd5e1';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'top';
-  const caption =
-    params.sceneMode === 'arch3d'
-      ? `Anti-solar point (${sunAltOffset}° below horizon)`
-      : 'Anti-solar point (Sun behind observer)';
-  ctx.fillText(caption, antiX, horizonY + 4);
 }
 
 // ─── Build Mode 1: Open-Air 3D Rainbow Arch & Cone ───────────────────
@@ -1140,104 +2350,125 @@ function buildArchScene(woodTex, meadowTex) {
   archGroup = new THREE.Group();
   archGroup.name = 'rainbowArch3D';
 
-  // Wide lush grassy meadow disk
-  const ground = new THREE.Mesh(
-    new THREE.CircleGeometry(72, 64),
-    new THREE.MeshStandardMaterial({
-      map: meadowTex,
-      roughness: 0.96,
-      metalness: 0.0,
-    })
-  );
-  ground.rotation.x = -Math.PI / 2;
-  ground.position.y = GROUND_Y;
-  ground.receiveShadow = true;
-  archGroup.add(ground);
+  // Sculpted sunlit rolling 3D meadow terrain + misty mountain rings (lowered far below in Airplane View)
+  archTerrainGroup = new THREE.Group();
+  const terrain = createSculptedMeadowTerrain(meadowTex);
+  archTerrainGroup.add(terrain);
+  archTerrainGroup.add(createMountainRidgeRing(54, 0.6, 5.4, 0x1a2d47, 0x354b70, 0.4));
+  archTerrainGroup.add(createMountainRidgeRing(67, 1.5, 7.6, 0x203454, 0x4b5e85, 2.1));
+  archGroup.add(archTerrainGroup);
 
-  // Subtle distant misty horizon hills silhouette ring
-  const hillMat = new THREE.MeshStandardMaterial({
-    color: 0x1a3036,
-    roughness: 0.98,
-    transparent: true,
-    opacity: 0.65,
-  });
-  const hillSpecs = [
-    [-22, -32, 16, 4.2, 8],
-    [8, -36, 22, 5.2, 10],
-    [32, -26, 18, 4.0, 9],
-    [-26, 24, 17, 3.8, 8],
-    [22, 30, 19, 4.4, 9],
-    [38, 2, 20, 5.0, 14],
-  ];
-  for (const [hx, hz, sx, sy, sz] of hillSpecs) {
-    const hill = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 12), hillMat);
-    hill.position.set(hx, GROUND_Y - 0.8, hz);
-    hill.scale.set(sx, sy, sz);
-    archGroup.add(hill);
-  }
-
-  // Stylized fluffy 3D cloud clusters near horizon & arch bases
+  // Volumetric soft-feathered billowing sunlit clouds
+  const puffTexWarm = createCloudPuffTexture(true);
+  const puffTexCool = createCloudPuffTexture(false);
+  archClouds = [];
   const cloudPlacements = [
-    [13.5, 0.2, -11.5, 1.8, 0xdbeafe, 0x5d7698],
-    [15.0, 0.6, 10.5, 1.9, 0xdbeafe, 0x5d7698],
-    [-1.5, 11.2, -18.0, 2.2, 0xe2e8f0, 0x7b93b3],
-    [18.5, 9.6, -15.0, 2.4, 0xcbd5e1, 0x526b8c],
-    [16.0, 10.8, 14.5, 2.0, 0xdbeafe, 0x627c9e],
-    [4.0, -0.7, -14.5, 1.45, 0xcbd5e1, 0x4b6280],
-    [5.5, -0.65, 13.8, 1.35, 0xcbd5e1, 0x4b6280],
-    [-13.5, 10.6, -10.0, 1.85, 0xf1f5f9, 0x8ea4bf],
+    // [x, y, z, scale, sunlitSide, driftSpeed]
+    [-11.5, 9.6, -13.5, 1.85, true, 0.14],
+    [-2.0, 11.4, -22.0, 2.35, true, 0.11],
+    [13.5, 10.2, -19.0, 2.55, false, 0.09],
+    [22.5, 8.2, -11.5, 2.25, false, 0.10],
+    [16.0, 1.5, -14.5, 1.65, false, 0.08],
+    [17.5, 1.8, 13.5, 1.70, false, 0.08],
+    [19.0, 10.6, 15.5, 2.15, false, 0.10],
+    [-16.0, 6.2, -18.5, 1.75, true, 0.12],
   ];
-  for (const [cx, cy, cz, sc, tint, shade] of cloudPlacements) {
-    const cl = createCloudCluster(sc, tint, shade);
+  for (const [cx, cy, cz, sc, sunlit, drift] of cloudPlacements) {
+    const cl = createVolumetricCloudCluster(sc, sunlit, puffTexWarm, puffTexCool);
     cl.position.set(cx, cy, cz);
-    cl.rotation.y = (cx + cz) * 0.08;
+    cl.rotation.y = (cx + cz) * 0.06;
+    cl.userData.baseX = cx;
+    cl.userData.baseZ = cz;
+    cl.userData.drift = drift;
+    archClouds.push(cl);
     archGroup.add(cl);
   }
 
-  // Subtle ambient warm-daylight fill for the outdoor scene
-  const sunFill = new THREE.DirectionalLight(0xfff1d6, 1.15);
-  sunFill.position.set(-18, 16, 12);
+  // Lower-altitude misty cloud bank revealed beneath the full 360° rainbow in Airplane View
+  archLowerClouds = [];
+  const lowerCloudPlacements = [
+    [-8.5, -7.8, -14.0, 2.1, true, 0.11],
+    [7.5, -9.2, -17.5, 2.45, false, 0.09],
+    [15.5, -7.6, 11.5, 2.2, false, 0.08],
+    [-2.5, -10.0, 13.0, 2.0, true, 0.10],
+  ];
+  for (const [cx, cy, cz, sc, sunlit, drift] of lowerCloudPlacements) {
+    const cl = createVolumetricCloudCluster(sc, sunlit, puffTexWarm, puffTexCool);
+    cl.position.set(cx, cy, cz);
+    cl.rotation.y = (cx - cz) * 0.05;
+    cl.userData.baseX = cx;
+    cl.userData.baseZ = cz;
+    cl.userData.drift = drift;
+    cl.visible = false;
+    archLowerClouds.push(cl);
+    archGroup.add(cl);
+  }
+
+  // Warm golden afternoon sunlight + cool atmospheric sky hemisphere fill
+  const sunFill = new THREE.DirectionalLight(0xffebd0, 1.3);
+  sunFill.position.set(-20, 15, 10);
   archGroup.add(sunFill);
-  const hemiFill = new THREE.HemisphereLight(0x93c5fd, 0x2d4a36, 0.85);
+  const hemiFill = new THREE.HemisphereLight(0x9ec5f8, 0x284735, 0.9);
   archGroup.add(hemiFill);
 
-  // Wooden observation platform + Observer standing at (-7.8, -1.6, 0)
-  archGroup.add(createWoodenPlatform(ARCH_FEET_POS.x, GROUND_Y, ARCH_FEET_POS.z, 2.6, 2.1, woodTex));
+  // Elevated wooden overlook platform (grounded) + sleek airplane wing sky platform (Airplane View) + Observer
+  archGroundDeck = createWoodenPlatform(ARCH_FEET_POS.x, ARCH_FEET_POS.y, ARCH_FEET_POS.z, 2.5, 2.0, woodTex, GROUND_Y);
+  archGroup.add(archGroundDeck);
+  archSkyPlatform = createSkyWingPlatform(ARCH_FEET_POS);
+  archGroup.add(archSkyPlatform);
   archGroup.add(createObserverFigure(ARCH_FEET_POS, 1));
 
-  const obsLabel = createTextSprite('Observer', {
+  // Optional 3D Polaroid analyzer disc positioned ahead of observer's eye when Polaroid Filter is ON
+  const polLens = createPolaroidLensProp();
+  archPolaroidLens = polLens.group;
+  archPolaroidRotor = polLens.rotor;
+  archGroup.add(archPolaroidLens);
+
+  archObsLabel = createTextSprite('Observer', {
     fontSize: 25,
     color: '#e2e8f0',
-    bg: 'rgba(8, 16, 30, 0.72)',
-    borderColor: 'rgba(148, 163, 184, 0.35)',
-    scale: 0.009,
+    bg: 'rgba(8, 16, 30, 0.76)',
+    borderColor: 'rgba(148, 163, 184, 0.38)',
+    scale: 0.0088,
   });
-  obsLabel.position.set(ARCH_FEET_POS.x - 0.1, GROUND_Y - 0.58, 0.6);
-  archGroup.add(obsLabel);
+  archObsLabel.position.set(ARCH_FEET_POS.x, GROUND_Y - 0.12, 1.05);
+  archGroup.add(archObsLabel);
 
-  // Soft interior brightened sky disk (inside primary bow)
-  archInteriorMat = createSolidBandShaderMaterial(0xbae6fd, 0.14, 0.0, 0.15);
-  archInteriorMesh = new THREE.Mesh(createArchRibbonGeometry(96, 6), archInteriorMat);
+  // Soft interior brightened misty sky disk (inside primary bow)
+  archInteriorMat = createSolidBandShaderMaterial(0xc2e6ff, 0.16, 0.0, 0.24, true);
+  archInteriorMesh = new THREE.Mesh(
+    createArchRibbonGeometry(ARCH_ANGULAR_SEGS, ARCH_BAND_RADIAL_SEGS),
+    archInteriorMat
+  );
   archInteriorMesh.renderOrder = 1;
   archGroup.add(archInteriorMesh);
 
-  // Alexander's Dark Band (between primary outer red & secondary inner red)
-  archAlexMat = createSolidBandShaderMaterial(0x030816, 0.44, 0.14, 0.14);
-  archAlexMesh = new THREE.Mesh(createArchRibbonGeometry(96, 6), archAlexMat);
+  // Alexander's Dark Band (softly feathered stormy darkening between Primary & Secondary)
+  archAlexMat = createSolidBandShaderMaterial(0x04091a, 0.48, 0.20, 0.20, false);
+  archAlexMesh = new THREE.Mesh(
+    createArchRibbonGeometry(ARCH_ANGULAR_SEGS, ARCH_BAND_RADIAL_SEGS),
+    archAlexMat
+  );
   archAlexMesh.renderOrder = 2;
   archGroup.add(archAlexMesh);
 
-  // Primary Rainbow Arch (Red outer, Violet inner, luminous additive blend)
+  // Primary Rainbow Arch (Red outer, Violet inner + delicate pastel supernumerary fringes)
   const primaryTex = createSpectrumBandTexture(false);
-  archPrimaryMat = createArchBowShaderMaterial(primaryTex, 0.92, true);
-  archPrimaryMesh = new THREE.Mesh(createArchRibbonGeometry(), archPrimaryMat);
+  archPrimaryMat = createArchBowShaderMaterial(primaryTex, 0.96, true);
+  archPrimaryMesh = new THREE.Mesh(
+    createArchRibbonGeometry(ARCH_ANGULAR_SEGS, ARCH_RADIAL_SEGS),
+    archPrimaryMat
+  );
   archPrimaryMesh.renderOrder = 4;
   archGroup.add(archPrimaryMesh);
 
   // Secondary Rainbow Arch (Reversed Red inner / Violet outer, dimmer ~42%)
   const secondaryTex = createSpectrumBandTexture(true);
-  archSecondaryMat = createArchBowShaderMaterial(secondaryTex, 0.42, true);
-  archSecondaryMesh = new THREE.Mesh(createArchRibbonGeometry(), archSecondaryMat);
+  archSecondaryMat = createArchBowShaderMaterial(secondaryTex, 0.44, true);
+  archSecondaryMesh = new THREE.Mesh(
+    createArchRibbonGeometry(ARCH_ANGULAR_SEGS, ARCH_RADIAL_SEGS),
+    archSecondaryMat
+  );
   archSecondaryMesh.renderOrder = 4;
   archGroup.add(archSecondaryMesh);
 
@@ -1259,36 +2490,20 @@ function buildArchScene(woodTex, meadowTex) {
   archAntiSolarDot = createMarkerDot(0x7dd3fc, 0.14, 0.95);
   archGroup.add(archAntiSolarDot);
 
-  // Compact glowing Sun indicator behind-left-above the observer
-  archSunMarker = new THREE.Group();
-  const sCore = new THREE.Mesh(
-    new THREE.SphereGeometry(0.52, 20, 16),
-    new THREE.MeshBasicMaterial({ color: 0xfffbeb, toneMapped: false, fog: false })
-  );
-  const sGlowTex = createRadialGlowTexture(
-    'rgba(255, 250, 210, 0.95)',
-    'rgba(251, 191, 36, 0.35)',
-    'rgba(251, 191, 36, 0.0)'
-  );
-  const sHalo = new THREE.Sprite(
-    new THREE.SpriteMaterial({
-      map: sGlowTex,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      fog: false,
-    })
-  );
-  sHalo.scale.set(3.2, 3.2, 1);
-  archSunMarker.add(sCore, sHalo);
+  // Radiant layered Sun corona indicator behind-left-above the observer
+  const archSun = createRadiantSunAssembly(0.54, 3.2, 6.2, 4.4);
+  archSunMarker = archSun.group;
+  archSunCoronaInner = archSun.innerHalo;
+  archSunCoronaOuter = archSun.outerHalo;
+  archSunBurstSprite = archSun.burstSprite;
   const sunLbl = createTextSprite('Sunlight', {
-    fontSize: 26,
+    fontSize: 25,
     color: '#fef08a',
-    bg: 'rgba(20, 16, 6, 0.72)',
+    bg: 'rgba(20, 16, 6, 0.74)',
     borderColor: 'rgba(250, 204, 21, 0.45)',
-    scale: 0.009,
+    scale: 0.0086,
   });
-  sunLbl.position.set(0, 0.92, 0);
+  sunLbl.position.set(0, 1.08, 0);
   archSunMarker.add(sunLbl);
   archGroup.add(archSunMarker);
 
@@ -1299,31 +2514,32 @@ function buildArchScene(woodTex, meadowTex) {
   archConeRays = [];
   archConeSecondaryRays = [];
   for (let i = 0; i < ARCH_CONE_RAY_COUNT; i += 1) {
-    const sunRay = createLaserRay(0xfef08a, 0.026, 0.068);
+    const sunRay = createLaserRay(0xfef08a, 0.024, 0.064);
     archSunRays.push(sunRay);
     archConeRayGroup.add(sunRay);
 
-    const arrow = createArrowheadCone(0xfde047, 0.11, 0.32);
+    const arrow = createArrowheadCone(0xfde047, 0.1, 0.3);
     archSunArrowheads.push(arrow);
     archConeRayGroup.add(arrow);
 
-    const coneRay = createLaserRay(0xf87171, 0.032, 0.085);
+    const coneRay = createLaserRay(0xf87171, 0.03, 0.082);
     archConeRays.push(coneRay);
     archConeRayGroup.add(coneRay);
   }
   for (let i = 0; i < 3; i += 1) {
-    const sConeRay = createLaserRay(0xa78bfa, 0.022, 0.056);
+    const sConeRay = createLaserRay(0xa78bfa, 0.02, 0.054);
     archConeSecondaryRays.push(sConeRay);
     archConeRayGroup.add(sConeRay);
   }
 
   archAngleArc1 = createArcLine(0xfca5a5, 0.92);
-  archAngleArc2 = createArcLine(0xfde047, 0.8);
+  archAngleArc2 = createArcLine(0xfde047, 0.82);
   archConeRayGroup.add(archAngleArc1, archAngleArc2);
   archGroup.add(archConeRayGroup);
 
-  // Subtle animated rain curtain streaks in the mid-distance
+  // Shimmering animated diagonal rain curtain streaks catching sunlight (vertex-colored tapered shafts)
   const rainPos = new Float32Array(RAIN_STREAK_COUNT * 2 * 3);
+  const rainCols = new Float32Array(RAIN_STREAK_COUNT * 2 * 3);
   archRainBase = [];
   let rSeed = 9001;
   const rRand = () => {
@@ -1331,26 +2547,47 @@ function buildArchScene(woodTex, meadowTex) {
     return (rSeed - 1) / 2147483646;
   };
   for (let i = 0; i < RAIN_STREAK_COUNT; i += 1) {
-    const rx = -2.0 + rRand() * 11.5;
-    const ry = GROUND_Y + rRand() * 11.5;
-    const rz = -12.0 + rRand() * 24.0;
-    const len = 0.45 + rRand() * 0.45;
-    archRainBase.push({ x: rx, y: ry, z: rz, len, speed: 3.8 + rRand() * 2.5 });
+    const rx = -1.2 + rRand() * 12.2;
+    const ry = GROUND_Y + 0.4 + rRand() * 12.0;
+    const rz = -13.5 + rRand() * 27.0;
+    const len = 0.5 + rRand() * 0.58;
+    const glint = 0.55 + rRand() * 0.45;
+    const warm = rRand() > 0.65;
+    archRainBase.push({
+      x: rx,
+      y: ry,
+      z: rz,
+      len,
+      speed: 4.0 + rRand() * 2.8,
+      phase: rRand() * 14.0,
+      glint,
+      warm,
+    });
     rainPos[i * 6] = rx;
     rainPos[i * 6 + 1] = ry;
     rainPos[i * 6 + 2] = rz;
-    rainPos[i * 6 + 3] = rx - 0.1;
-    rainPos[i * 6 + 4] = ry - len;
+    rainPos[i * 6 + 3] = rx - 0.11;
+    rainPos[i * 6 + 4] = Math.max(GROUND_Y + 0.05, ry - len);
     rainPos[i * 6 + 5] = rz;
+
+    // Faded upper tail → sunlit glistening lower droplet tip
+    rainCols[i * 6] = 0.16 * glint;
+    rainCols[i * 6 + 1] = 0.24 * glint;
+    rainCols[i * 6 + 2] = 0.34 * glint;
+    rainCols[i * 6 + 3] = (warm ? 0.96 : 0.72) * glint;
+    rainCols[i * 6 + 4] = (warm ? 0.92 : 0.88) * glint;
+    rainCols[i * 6 + 5] = (warm ? 0.78 : 1.0) * glint;
   }
   const rainGeom = new THREE.BufferGeometry();
   rainGeom.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+  rainGeom.setAttribute('color', new THREE.BufferAttribute(rainCols, 3));
   archRainLines = new THREE.LineSegments(
     rainGeom,
     new THREE.LineBasicMaterial({
-      color: 0xbae6fd,
+      vertexColors: true,
       transparent: true,
-      opacity: 0.19,
+      opacity: 0.28,
+      blending: THREE.AdditiveBlending,
       depthWrite: false,
       fog: false,
     })
@@ -1366,62 +2603,29 @@ function buildTwoDropScene(woodTex) {
   twoDropGroup = new THREE.Group();
   twoDropGroup.name = 'rainbowTwoDroplet';
 
-  // Crisp studio-sky lighting for glass raindrops
-  const sunLight = new THREE.DirectionalLight(0xfff4d6, 1.45);
+  // Crisp studio-sky lighting for glossy raindrops
+  const sunLight = new THREE.DirectionalLight(0xfff4d6, 1.5);
   sunLight.position.copy(TD_SUN_POS);
   twoDropGroup.add(sunLight);
-  twoDropGroup.add(new THREE.HemisphereLight(0x93c5fd, 0x1e293b, 0.9));
+  twoDropGroup.add(new THREE.HemisphereLight(0x93c5fd, 0x1e293b, 0.95));
 
-  // Glowing 3D Sun high-left
-  tdSunGroup = new THREE.Group();
+  // Radiant multi-layered 3D Sun corona high-left
+  const tdSun = createRadiantSunAssembly(0.95, 4.8, 8.4, 6.2);
+  tdSunGroup = tdSun.group;
+  tdSunCorona = tdSun.innerHalo;
+  tdSunOuterHalo = tdSun.outerHalo;
+  tdSunBurstSprite = tdSun.burstSprite;
   tdSunGroup.position.copy(TD_SUN_POS);
-  const sunCore = new THREE.Mesh(
-    new THREE.SphereGeometry(0.95, 28, 22),
-    new THREE.MeshBasicMaterial({ color: 0xfffce8, toneMapped: false, fog: false })
-  );
-  const sunHaloTex = createRadialGlowTexture(
-    'rgba(255, 248, 196, 0.95)',
-    'rgba(251, 191, 36, 0.42)',
-    'rgba(251, 191, 36, 0.0)'
-  );
-  tdSunCorona = new THREE.Sprite(
-    new THREE.SpriteMaterial({
-      map: sunHaloTex,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      fog: false,
-    })
-  );
-  tdSunCorona.scale.set(5.4, 5.4, 1);
-
-  // Subtle decorative corona rays around Sun
-  const rayMat = new THREE.MeshBasicMaterial({
-    color: 0xfde047,
-    transparent: true,
-    opacity: 0.42,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    fog: false,
-  });
-  for (let i = 0; i < 12; i += 1) {
-    const a = (i / 12) * Math.PI * 2;
-    const spike = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.95, 6), rayMat);
-    spike.position.set(Math.cos(a) * 1.45, Math.sin(a) * 1.45, -0.05);
-    spike.rotation.z = a - Math.PI / 2;
-    tdSunGroup.add(spike);
-  }
-  tdSunGroup.add(sunCore, tdSunCorona);
   twoDropGroup.add(tdSunGroup);
 
   const sunLabel = createTextSprite('Sun', {
     fontSize: 28,
     color: '#fef08a',
-    bg: 'rgba(20, 14, 4, 0.72)',
+    bg: 'rgba(20, 14, 4, 0.74)',
     borderColor: 'rgba(250, 204, 21, 0.45)',
     scale: 0.0095,
   });
-  sunLabel.position.set(TD_SUN_POS.x, TD_SUN_POS.y - 1.45, 0);
+  sunLabel.position.set(TD_SUN_POS.x, TD_SUN_POS.y - 1.5, 0);
   twoDropGroup.add(sunLabel);
 
   // Wooden platform + Observer on left
@@ -1438,36 +2642,48 @@ function buildTwoDropScene(woodTex) {
   obsLbl.position.set(TD_OBS_POS.x, TD_PLATFORM_Y - 0.62, 0.2);
   twoDropGroup.add(obsLbl);
 
-  // Helper to build a glossy suspended glass raindrop
+  // Crystal-clear Fresnel-rimmed glossy suspended raindrops with tiny specular glint highlights
   const makeDrop = (yPos) => {
     const g = new THREE.Group();
     g.position.set(TD_DROP_X, yPos, 0);
     const mat = new THREE.MeshPhysicalMaterial({
-      color: 0xcbeeff,
-      roughness: 0.03,
+      color: 0xdaf4ff,
+      roughness: 0.02,
       metalness: 0.0,
-      transmission: 0.9,
+      transmission: 0.92,
       ior: 1.333,
-      thickness: 0.9,
+      thickness: 0.95,
       transparent: true,
-      opacity: 0.48,
+      opacity: 0.44,
+      attenuationColor: new THREE.Color(0x7dd3fc),
+      attenuationDistance: 4.8,
       clearcoat: 1.0,
       clearcoatRoughness: 0.02,
-      envMapIntensity: 1.4,
+      envMapIntensity: 1.55,
       depthWrite: false,
     });
-    const sphere = new THREE.Mesh(new THREE.SphereGeometry(TD_DROP_R, 32, 24), mat);
+    const sphere = new THREE.Mesh(new THREE.SphereGeometry(TD_DROP_R, 36, 26), mat);
     sphere.renderOrder = 3;
+
+    // 3D Fresnel water-meniscus glow rim (visible from all orbit angles)
+    const fresnelShell = new THREE.Mesh(
+      new THREE.SphereGeometry(TD_DROP_R * 1.015, 36, 26),
+      createDropletFresnelMaterial(0xcffafe, 0.95)
+    );
+    fresnelShell.renderOrder = 4;
+
     const rim = new THREE.Mesh(
-      new THREE.TorusGeometry(TD_DROP_R, 0.022, 10, 64),
-      new THREE.MeshBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.85, fog: false })
+      new THREE.TorusGeometry(TD_DROP_R, 0.018, 10, 64),
+      new THREE.MeshBasicMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.62, fog: false })
     );
-    const gloss = new THREE.Mesh(
-      new THREE.CircleGeometry(0.16, 16),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.52, fog: false })
-    );
-    gloss.position.set(-0.26, 0.28, TD_DROP_R * 0.9);
-    g.add(sphere, rim, gloss);
+
+    // Primary sun specular glint + subtle warm internal counter-glint
+    const primaryGlint = createGlintSprite(0.46);
+    primaryGlint.position.set(-0.27, 0.3, TD_DROP_R * 0.88);
+    const secondaryGlint = createGlintSprite(0.24, 'rgba(254,243,199,0.72)', 'rgba(186,230,253,0.22)');
+    secondaryGlint.position.set(0.32, -0.26, TD_DROP_R * 0.72);
+
+    g.add(sphere, fresnelShell, rim, primaryGlint, secondaryGlint);
     return { g, mat };
   };
 
@@ -1479,9 +2695,9 @@ function buildTwoDropScene(woodTex) {
   tdDropBotMat = botDrop.mat;
   twoDropGroup.add(tdDropTopGroup, tdDropBotGroup);
 
-  // Incoming golden sunlight rays from Sun area → both droplets
-  tdSunRayTop = createLaserRay(0xfde047, 0.034, 0.09);
-  tdSunRayBot = createLaserRay(0xfde047, 0.034, 0.09);
+  // Incoming golden sunlight rays with soft additive glow trails
+  tdSunRayTop = createSpectralGlowRay(0xfde047, 0.034, 0.09, 0.19);
+  tdSunRayBot = createSpectralGlowRay(0xfde047, 0.034, 0.09, 0.19);
   twoDropGroup.add(tdSunRayTop, tdSunRayBot);
 
   // Subtle internal bounce rays inside each drop
@@ -1500,11 +2716,11 @@ function buildTwoDropScene(woodTex) {
     tdBotInternalC
   );
 
-  // Emerging rays (Eye-hitting ray bold + passing ray clear)
-  tdTopEyeRay = createLaserRay(0xf87171, 0.042, 0.11);
-  tdTopMissRay = createLaserRay(0xa78bfa, 0.028, 0.072);
-  tdBotEyeRay = createLaserRay(0xa78bfa, 0.042, 0.11);
-  tdBotMissRay = createLaserRay(0xf87171, 0.028, 0.072);
+  // Emerging dispersed spectral rays with soft additive bloom trails
+  tdTopEyeRay = createSpectralGlowRay(0xf87171, 0.042, 0.11, 0.24);
+  tdTopMissRay = createSpectralGlowRay(0xa78bfa, 0.028, 0.072, 0.16);
+  tdBotEyeRay = createSpectralGlowRay(0xa78bfa, 0.042, 0.11, 0.24);
+  tdBotMissRay = createSpectralGlowRay(0xf87171, 0.028, 0.072, 0.16);
   twoDropGroup.add(tdTopEyeRay, tdTopMissRay, tdBotEyeRay, tdBotMissRay);
 
   // Dashed horizontal reference line from eye & angle arcs
@@ -1535,18 +2751,34 @@ function buildTwoDropScene(woodTex) {
   tdBarMat = new THREE.MeshBasicMaterial({
     map: tdBarTexPrimary,
     transparent: true,
-    opacity: 0.94,
+    opacity: 0.96,
     toneMapped: false,
     fog: false,
   });
   tdBarMesh = new THREE.Mesh(new THREE.BoxGeometry(0.68, TD_BAR_HEIGHT, 0.18), tdBarMat);
   tdBarMesh.position.set(TD_BAR_X, TD_BAR_CENTER_Y, 0);
   const barFrame = new THREE.Mesh(
-    new THREE.BoxGeometry(0.82, TD_BAR_HEIGHT + 0.16, 0.12),
-    new THREE.MeshBasicMaterial({ color: 0x0f172a, transparent: true, opacity: 0.72, fog: false })
+    new THREE.BoxGeometry(0.84, TD_BAR_HEIGHT + 0.18, 0.12),
+    new THREE.MeshBasicMaterial({ color: 0x0f172a, transparent: true, opacity: 0.78, fog: false })
   );
   barFrame.position.set(TD_BAR_X, TD_BAR_CENTER_Y, -0.06);
-  twoDropGroup.add(barFrame, tdBarMesh);
+  const barGlowTex = createRadialGlowTexture(
+    'rgba(186, 230, 253, 0.24)',
+    'rgba(147, 197, 253, 0.08)',
+    'rgba(0, 0, 0, 0.0)'
+  );
+  const barGlow = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: barGlowTex,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    })
+  );
+  barGlow.position.set(TD_BAR_X, TD_BAR_CENTER_Y, -0.15);
+  barGlow.scale.set(2.4, TD_BAR_HEIGHT + 1.8, 1);
+  twoDropGroup.add(barGlow, barFrame, tdBarMesh);
 
   // Static pedagogical scale note
   const scaleNote = createTextSprite('Angular spread magnified for clarity', {
@@ -1572,33 +2804,45 @@ function buildSingleDropScene() {
   dropletGroup.position.set(DROP_CX, DROP_CY, 0);
 
   dropletMat = new THREE.MeshPhysicalMaterial({
-    color: 0xcbeeff,
-    roughness: 0.03,
+    color: 0xd8f3ff,
+    roughness: 0.02,
     metalness: 0.0,
-    transmission: 0.88,
+    transmission: 0.9,
     ior: 1.333,
-    thickness: 1.8,
+    thickness: 1.9,
     transparent: true,
     opacity: 0.34,
     attenuationColor: new THREE.Color(0x38bdf8),
-    attenuationDistance: 9.0,
+    attenuationDistance: 8.5,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.03,
-    envMapIntensity: 1.35,
+    clearcoatRoughness: 0.02,
+    envMapIntensity: 1.5,
     depthWrite: false,
   });
-  const sphereMesh = new THREE.Mesh(new THREE.SphereGeometry(DROP_R, 40, 28), dropletMat);
+  const sphereMesh = new THREE.Mesh(new THREE.SphereGeometry(DROP_R, 44, 32), dropletMat);
   sphereMesh.renderOrder = 3;
   dropletGroup.add(sphereMesh);
+
+  // Crystal-clear Fresnel water-rim shell + tiny dual specular glints
+  dropletFresnelMat = createDropletFresnelMaterial(0xbae6fd, 0.85);
+  const fresnelSphere = new THREE.Mesh(new THREE.SphereGeometry(DROP_R * 1.008, 44, 32), dropletFresnelMat);
+  fresnelSphere.renderOrder = 4;
+  dropletGroup.add(fresnelSphere);
+
+  const dropGlintA = createGlintSprite(1.15);
+  dropGlintA.position.set(-DROP_R * 0.42, DROP_R * 0.48, DROP_R * 0.82);
+  const dropGlintB = createGlintSprite(0.55, 'rgba(254,249,195,0.70)', 'rgba(186,230,253,0.18)');
+  dropGlintB.position.set(DROP_R * 0.46, -DROP_R * 0.38, DROP_R * 0.72);
+  dropletGroup.add(dropGlintA, dropGlintB);
 
   rimMat = new THREE.MeshBasicMaterial({
     color: 0x7dd3fc,
     transparent: true,
-    opacity: 0.78,
+    opacity: 0.72,
     toneMapped: false,
     fog: false,
   });
-  dropletGroup.add(new THREE.Mesh(new THREE.TorusGeometry(DROP_R, 0.024, 12, 96), rimMat));
+  dropletGroup.add(new THREE.Mesh(new THREE.TorusGeometry(DROP_R, 0.022, 12, 96), rimMat));
 
   const yzRim = new THREE.Mesh(
     new THREE.TorusGeometry(DROP_R, 0.012, 8, 64),
@@ -1651,18 +2895,18 @@ function buildSingleDropScene() {
   sunLabel.position.set(INCIDENT_START_X + 1.3, DROP_CY, 0);
   singleDropGroup.add(sunLabel);
 
-  // Primary ray pool (1 internal reflection)
+  // Primary ray pool (1 internal reflection) with soft additive spectral glow trails
   primaryGroup = new THREE.Group();
-  pIncidentRay = createLaserRay(0xf8fafc, 0.036, 0.095);
+  pIncidentRay = createSpectralGlowRay(0xf8fafc, 0.036, 0.095, 0.21);
   primaryGroup.add(pIncidentRay);
   pSeg1Rays = [];
   pSeg2Rays = [];
   pExitRays = [];
   for (let i = 0; i < SPECTRAL_COUNT; i += 1) {
     const col = spectralSamples[i].rgb.hex;
-    const r1 = createLaserRay(col, 0.02, 0.052);
-    const r2 = createLaserRay(col, 0.02, 0.052);
-    const rOut = createLaserRay(col, 0.026, 0.072);
+    const r1 = createLaserRay(col, 0.02, 0.056);
+    const r2 = createLaserRay(col, 0.02, 0.056);
+    const rOut = createSpectralGlowRay(col, 0.026, 0.074, 0.165);
     pSeg1Rays.push(r1);
     pSeg2Rays.push(r2);
     pExitRays.push(rOut);
@@ -1677,9 +2921,9 @@ function buildSingleDropScene() {
   primaryGroup.add(pRefLine, pArcLine, pBounceDot, pBounceGlow, pEntryDot, pExitDot);
   singleDropGroup.add(primaryGroup);
 
-  // Secondary ray pool (2 internal reflections)
+  // Secondary ray pool (2 internal reflections) with soft additive spectral glow trails
   secondaryGroup = new THREE.Group();
-  sIncidentRay = createLaserRay(0xf8fafc, 0.032, 0.085);
+  sIncidentRay = createSpectralGlowRay(0xf8fafc, 0.032, 0.085, 0.18);
   secondaryGroup.add(sIncidentRay);
   sSeg1Rays = [];
   sSeg2Rays = [];
@@ -1687,10 +2931,10 @@ function buildSingleDropScene() {
   sExitRays = [];
   for (let i = 0; i < SPECTRAL_COUNT; i += 1) {
     const col = spectralSamples[i].rgb.hex;
-    const r1 = createLaserRay(col, 0.017, 0.045);
-    const r2 = createLaserRay(col, 0.017, 0.045);
-    const r3 = createLaserRay(col, 0.017, 0.045);
-    const rOut = createLaserRay(col, 0.022, 0.062);
+    const r1 = createLaserRay(col, 0.017, 0.048);
+    const r2 = createLaserRay(col, 0.017, 0.048);
+    const r3 = createLaserRay(col, 0.017, 0.048);
+    const rOut = createSpectralGlowRay(col, 0.022, 0.064, 0.14);
     sSeg1Rays.push(r1);
     sSeg2Rays.push(r2);
     sSeg3Rays.push(r3);
@@ -1722,15 +2966,57 @@ function buildSingleDropScene() {
 
 // ─── Per-Mode Update Routines ────────────────────────────────────────
 function updateArchMode(params, bounds) {
-  const { rainbowOrder, sunAltitude, showConeRays } = params;
+  const { rainbowOrder, sunAltitude, showConeRays, highAltitude, polaroidView, polaroidAngle } = params;
   const { phi1Red, phi1Violet, phi2Red, phi2Violet } = bounds;
   const showPrimary = rainbowOrder === 'primary' || rainbowOrder === 'both';
   const showSecondary = rainbowOrder === 'secondary' || rainbowOrder === 'both';
+  const isHigh = Boolean(highAltitude);
+  const isPol = Boolean(polaroidView);
+  const clipGroundY = isHigh ? -30.0 : -1.58;
+  const activeFloorY = isHigh ? -30.0 : GROUND_Y;
+  const polaroidRad = degToRad(polaroidAngle ?? 0);
+
+  // Update ShaderMaterial ground-clip & Polaroid polarisation uniforms
+  archPrimaryMat.uniforms.uClipGroundY.value = clipGroundY;
+  archPrimaryMat.uniforms.uPolaroidOn.value = isPol ? 1.0 : 0.0;
+  archPrimaryMat.uniforms.uPolaroidRad.value = polaroidRad;
+  archSecondaryMat.uniforms.uClipGroundY.value = clipGroundY;
+  archSecondaryMat.uniforms.uPolaroidOn.value = isPol ? 1.0 : 0.0;
+  archSecondaryMat.uniforms.uPolaroidRad.value = polaroidRad;
+  archInteriorMat.uniforms.uClipGroundY.value = clipGroundY;
+  archAlexMat.uniforms.uClipGroundY.value = clipGroundY;
+  archConeMat.uniforms.uClipGroundY.value = clipGroundY;
+
+  // Lower meadow terrain & distant mountains to y = -14 in Airplane View, swapping wooden deck → airplane wing
+  if (archTerrainGroup) {
+    archTerrainGroup.position.y = isHigh ? -14.0 - GROUND_Y : 0;
+  }
+  if (archGroundDeck) archGroundDeck.visible = !isHigh;
+  if (archSkyPlatform) archSkyPlatform.visible = isHigh;
+  if (archObsLabel) {
+    archObsLabel.position.y = isHigh ? ARCH_FEET_POS.y - 0.62 : GROUND_Y - 0.12;
+  }
+  for (let i = 0; i < archLowerClouds.length; i += 1) {
+    archLowerClouds[i].visible = isHigh;
+  }
 
   const alt = degToRad(sunAltitude);
   const sunDir = new THREE.Vector3(Math.cos(alt), -Math.sin(alt), 0).normalize();
   const vAxis = new THREE.Vector3(-sunDir.y, sunDir.x, 0).normalize();
   const center = ARCH_EYE_POS.clone().addScaledVector(sunDir, ARCH_DIST);
+
+  // Position & orient the 3D Polaroid analyzer lens directly in front of observer's eye when enabled
+  if (archPolaroidLens && archPolaroidRotor) {
+    archPolaroidLens.visible = isPol;
+    if (isPol) {
+      archPolaroidLens.position.copy(ARCH_EYE_POS).addScaledVector(sunDir, 0.85);
+      const rightAxis = new THREE.Vector3(0, 0, 1);
+      const normalAxis = sunDir.clone().negate();
+      const basis = new THREE.Matrix4().makeBasis(rightAxis, vAxis, normalAxis);
+      archPolaroidLens.quaternion.setFromRotationMatrix(basis);
+      archPolaroidRotor.rotation.z = polaroidRad;
+    }
+  }
 
   // Convert exact Descartes angles into exact arch radii at ARCH_DIST
   const tanD = (deg) => ARCH_DIST * Math.tan(degToRad(Math.max(1, Math.min(78, deg))));
@@ -1741,65 +3027,65 @@ function updateArchMode(params, bounds) {
   const r1Mid = 0.5 * (r1In + r1Out);
   const r2Mid = 0.5 * (r2In + r2Out);
 
-  // Update luminous interior sky disk inside Primary Bow
+  // Update luminous interior sky disk inside Primary Bow (strictly clipped at ground in shader)
   archInteriorMesh.visible = showPrimary;
   if (showPrimary) {
-    updateArchRibbonGeometry(archInteriorMesh, center, vAxis, 0.1, Math.max(0.5, r1In + 0.2));
+    updateArchRibbonGeometry(archInteriorMesh, center, vAxis, 0.05, Math.max(0.5, r1In + 0.28));
   }
 
   // Update Alexander's Dark Band strictly between Primary & Secondary
   archAlexMesh.visible = showPrimary && showSecondary && r2In > r1Out;
   if (archAlexMesh.visible) {
-    updateArchRibbonGeometry(archAlexMesh, center, vAxis, r1Out - 0.15, r2In + 0.15);
+    updateArchRibbonGeometry(archAlexMesh, center, vAxis, r1Out - 0.12, r2In + 0.14);
   }
 
-  // Update Primary Rainbow Bow
+  // Update Primary Rainbow Bow (expanded subtly inward for delicate supernumerary fringes + outer halo)
   archPrimaryMesh.visible = showPrimary;
   if (showPrimary) {
-    updateArchRibbonGeometry(archPrimaryMesh, center, vAxis, r1In, r1Out);
+    updateArchRibbonGeometry(archPrimaryMesh, center, vAxis, Math.max(0.35, r1In - 0.48), r1Out + 0.28);
   }
 
-  // Update Secondary Rainbow Bow (dimmer reversed spectrum)
+  // Update Secondary Rainbow Bow (dimmer reversed spectrum, wider feathered halo)
   archSecondaryMesh.visible = showSecondary;
   if (showSecondary) {
-    updateArchRibbonGeometry(archSecondaryMesh, center, vAxis, r2In, r2Out);
+    updateArchRibbonGeometry(archSecondaryMesh, center, vAxis, r2In - 0.24, r2Out + 0.28);
   }
 
   // Update anti-solar axis & target marker
   archAntiSolarLine.setEndpoints(ARCH_EYE_POS, center);
   archAntiSolarDot.position.copy(center);
-  archAntiSolarDot.visible = center.y >= GROUND_Y - 0.3;
+  archAntiSolarDot.visible = center.y >= activeFloorY + 0.05;
 
-  const antiLblPos = center.clone().add(new THREE.Vector3(0, center.y >= GROUND_Y ? 0.55 : 0.9, 0));
+  const antiLblPos = center.clone().add(new THREE.Vector3(0, center.y >= activeFloorY ? 0.52 : 0.9, 0));
   archAntiSolarLabel = replaceLabel(archGroup, archAntiSolarLabel, 'Anti-solar Point', antiLblPos, {
     fontSize: 22,
     color: '#bae6fd',
-    bg: 'rgba(8, 18, 34, 0.72)',
+    bg: 'rgba(8, 18, 34, 0.74)',
     borderColor: 'rgba(125, 211, 252, 0.42)',
-    scale: 0.0082,
+    scale: 0.008,
   });
-  archAntiSolarLabel.visible = center.y >= GROUND_Y - 1.2;
+  archAntiSolarLabel.visible = center.y >= activeFloorY - 0.8;
 
-  // Position glowing Sun indicator high-left-behind along -sunDir
-  const sunPos = ARCH_EYE_POS.clone().addScaledVector(sunDir, -9.2);
-  sunPos.y = Math.max(2.6, Math.min(9.5, sunPos.y + 4.8));
+  // Position radiant Sun indicator visibly high-left-behind the observer (above Sky View card, below HUD)
+  const sunPos = ARCH_EYE_POS.clone().addScaledVector(sunDir, -4.8);
+  sunPos.y = Math.max(3.6, Math.min(8.2, sunPos.y + 3.8));
   archSunMarker.position.copy(sunPos);
 
-  // Floating bow labels near top apex (only when apex is cleanly above ground!)
+  // Floating bow labels near top apex (only when apex is cleanly above active floor)
   const pApex = center.clone().addScaledVector(vAxis, r1Mid);
   if (archBowPrimaryLabel) archBowPrimaryLabel.visible = false;
-  if (showPrimary && pApex.y > GROUND_Y + 0.9) {
+  if (showPrimary && pApex.y > activeFloorY + 0.9) {
     archBowPrimaryLabel = replaceLabel(
       archGroup,
       archBowPrimaryLabel,
       `Primary Bow  φ₁ ≈ ${(phi1Red || 42.2).toFixed(1)}°`,
-      pApex.clone().add(new THREE.Vector3(0, 0.85, 0)),
+      pApex.clone().add(new THREE.Vector3(0, 0.72, 0)),
       {
-        fontSize: 24,
+        fontSize: 23,
         color: '#fecaca',
-        bg: 'rgba(18, 12, 24, 0.72)',
+        bg: 'rgba(18, 12, 24, 0.76)',
         borderColor: 'rgba(248, 113, 113, 0.48)',
-        scale: 0.0084,
+        scale: 0.008,
       }
     );
     archBowPrimaryLabel.visible = true;
@@ -1807,39 +3093,40 @@ function updateArchMode(params, bounds) {
 
   const sApex = center.clone().addScaledVector(vAxis, r2Mid);
   if (archBowSecondaryLabel) archBowSecondaryLabel.visible = false;
-  if (showSecondary && sApex.y > GROUND_Y + 0.9) {
+  if (showSecondary && sApex.y > activeFloorY + 0.9) {
     archBowSecondaryLabel = replaceLabel(
       archGroup,
       archBowSecondaryLabel,
       `Secondary Bow  φ₂ ≈ ${(phi2Red || 50.6).toFixed(1)}°`,
-      sApex.clone().add(new THREE.Vector3(0, 0.85, 0)),
+      sApex.clone().add(new THREE.Vector3(0, 0.72, 0)),
       {
-        fontSize: 23,
+        fontSize: 22,
         color: '#fef08a',
-        bg: 'rgba(20, 18, 10, 0.68)',
+        bg: 'rgba(20, 18, 10, 0.74)',
         borderColor: 'rgba(250, 204, 21, 0.42)',
-        scale: 0.008,
+        scale: 0.0078,
       }
     );
     archBowSecondaryLabel.visible = true;
   }
 
+  // Place Alexander's Dark Band label along the right flank of the dark band (zero collision with apex labels)
   if (archAlexLabel) archAlexLabel.visible = false;
-  const bandMid = center.clone().addScaledVector(vAxis, 0.5 * (r1Out + r2In));
-  if (showPrimary && showSecondary && bandMid.y > GROUND_Y + 1.0) {
-    archAlexLabel = replaceLabel(
-      archGroup,
-      archAlexLabel,
-      "Alexander's Dark Band",
-      bandMid.clone().add(new THREE.Vector3(0, 0, 3.6)),
-      {
-        fontSize: 21,
-        color: '#cbd5e1',
-        bg: 'rgba(4, 9, 22, 0.72)',
-        borderColor: 'rgba(148, 163, 184, 0.35)',
-        scale: 0.0076,
-      }
-    );
+  const bandR = 0.5 * (r1Out + r2In);
+  const alexAlpha = 0.56;
+  const bandFlank = new THREE.Vector3(
+    center.x + bandR * Math.cos(alexAlpha) * vAxis.x,
+    center.y + bandR * Math.cos(alexAlpha) * vAxis.y,
+    center.z + bandR * Math.sin(alexAlpha)
+  );
+  if (showPrimary && showSecondary && bandFlank.y > activeFloorY + 1.0) {
+    archAlexLabel = replaceLabel(archGroup, archAlexLabel, "Alexander's Dark Band", bandFlank, {
+      fontSize: 21,
+      color: '#cbd5e1',
+      bg: 'rgba(4, 9, 22, 0.78)',
+      borderColor: 'rgba(148, 163, 184, 0.38)',
+      scale: 0.0074,
+    });
     archAlexLabel.visible = true;
   }
 
@@ -1848,17 +3135,18 @@ function updateArchMode(params, bounds) {
   archConeMesh.visible = Boolean(showConeRays && showPrimary);
 
   if (showConeRays) {
-    const activeR = showPrimary ? r1Out - 0.12 : r2Mid;
+    const activeR = showPrimary ? r1Out - 0.1 : r2Mid;
     const activeRayColor = showPrimary ? 0xf87171 : 0xa78bfa;
 
     if (showPrimary) {
       updateConeShell(archConeMesh, ARCH_EYE_POS, center, vAxis, activeR);
     }
 
-    // Evenly sample points along the visible upper arch above ground
     const upQuat = new THREE.Vector3(0, 1, 0);
     const arrowQuat = new THREE.Quaternion().setFromUnitVectors(upQuat, sunDir);
-    const rayAngles = [-0.95, -0.58, -0.2, 0.0, 0.42, 0.85];
+    const rayAngles = isHigh
+      ? [-2.15, -1.15, -0.35, 0.45, 1.45, 2.55]
+      : [-0.95, -0.58, -0.2, 0.0, 0.42, 0.85];
 
     for (let i = 0; i < ARCH_CONE_RAY_COUNT; i += 1) {
       const a = rayAngles[i];
@@ -1867,25 +3155,22 @@ function updateArchMode(params, bounds) {
         center.y + activeR * Math.cos(a) * vAxis.y,
         center.z + activeR * Math.sin(a)
       );
-      const above = hitPt.y >= GROUND_Y + 0.15;
+      const above = hitPt.y >= activeFloorY + 0.2;
       archSunRays[i].visible = above;
       archSunArrowheads[i].visible = above;
       archConeRays[i].visible = above;
       if (!above) continue;
 
-      // Parallel sunlight sweeps from behind-left-above onto the raindrop arch point
-      const sunStart = hitPt.clone().addScaledVector(sunDir, -10.5);
-      archSunRays[i].setEndpoints(sunStart, hitPt, 0.62, 0xfef08a);
-      const arrowPos = hitPt.clone().addScaledVector(sunDir, -3.2);
+      const sunStart = hitPt.clone().addScaledVector(sunDir, -9.2);
+      archSunRays[i].setEndpoints(sunStart, hitPt, 0.58, 0xfef08a);
+      const arrowPos = hitPt.clone().addScaledVector(sunDir, -2.9);
       archSunArrowheads[i].position.copy(arrowPos);
       archSunArrowheads[i].quaternion.copy(arrowQuat);
 
-      // Converging cone ray straight from arch back into Observer's eye
-      archConeRays[i].setEndpoints(hitPt, ARCH_EYE_POS, 0.88, activeRayColor);
+      archConeRays[i].setEndpoints(hitPt, ARCH_EYE_POS, 0.86, activeRayColor);
     }
 
-    // Optional 3 secondary cone rays when showing both bows
-    const sAngles = [-0.55, 0.0, 0.55];
+    const sAngles = isHigh ? [-2.05, 0.0, 2.05] : [-0.55, 0.0, 0.55];
     for (let i = 0; i < 3; i += 1) {
       const showSecRay = showPrimary && showSecondary;
       if (!showSecRay) {
@@ -1898,35 +3183,35 @@ function updateArchMode(params, bounds) {
         center.y + r2Mid * Math.cos(a) * vAxis.y,
         center.z + r2Mid * Math.sin(a)
       );
-      if (hitPt.y < GROUND_Y + 0.25) {
+      if (hitPt.y < activeFloorY + 0.25) {
         archConeSecondaryRays[i].visible = false;
         continue;
       }
-      archConeSecondaryRays[i].setEndpoints(hitPt, ARCH_EYE_POS, 0.52, 0xfbbf24);
+      archConeSecondaryRays[i].setEndpoints(hitPt, ARCH_EYE_POS, 0.5, 0xfbbf24);
     }
 
-    // Viewing angle arcs at observer's eye in the XY plane
+    // Viewing angle arcs at observer's eye in the XY plane (well-spaced labels)
     const baseAngle = Math.atan2(sunDir.y, sunDir.x);
     if (showPrimary && Number.isFinite(phi1Red)) {
       const topAngle1 = baseAngle + degToRad(phi1Red);
-      setArcGeometry(archAngleArc1, ARCH_EYE_POS, 2.75, baseAngle, topAngle1, 0.05);
+      setArcGeometry(archAngleArc1, ARCH_EYE_POS, 2.45, baseAngle, topAngle1, 0.05);
       archAngleArc1.visible = true;
-      const mid1 = 0.5 * (baseAngle + topAngle1);
+      const lblAng1 = baseAngle + degToRad(phi1Red) * 0.36;
       archAngleLabel1 = replaceLabel(
         archConeRayGroup,
         archAngleLabel1,
         `φ₁ ≈ ${phi1Red.toFixed(1)}°`,
         new THREE.Vector3(
-          ARCH_EYE_POS.x + Math.cos(mid1) * 3.55,
-          ARCH_EYE_POS.y + Math.sin(mid1) * 3.55,
+          ARCH_EYE_POS.x + Math.cos(lblAng1) * 3.18,
+          ARCH_EYE_POS.y + Math.sin(lblAng1) * 3.18,
           0.08
         ),
         {
-          fontSize: 24,
+          fontSize: 23,
           color: '#fecaca',
           bg: 'rgba(18, 12, 22, 0.82)',
           borderColor: 'rgba(248, 113, 113, 0.5)',
-          scale: 0.0082,
+          scale: 0.0078,
         }
       );
       archAngleLabel1.visible = true;
@@ -1937,24 +3222,24 @@ function updateArchMode(params, bounds) {
 
     if (showSecondary && Number.isFinite(phi2Red)) {
       const topAngle2 = baseAngle + degToRad(phi2Red);
-      setArcGeometry(archAngleArc2, ARCH_EYE_POS, 4.15, baseAngle, topAngle2, 0.05);
+      setArcGeometry(archAngleArc2, ARCH_EYE_POS, 3.75, baseAngle, topAngle2, 0.05);
       archAngleArc2.visible = true;
-      const mid2 = 0.5 * (baseAngle + topAngle2);
+      const lblAng2 = baseAngle + degToRad(phi2Red) * 0.72;
       archAngleLabel2 = replaceLabel(
         archConeRayGroup,
         archAngleLabel2,
         `φ₂ ≈ ${phi2Red.toFixed(1)}°`,
         new THREE.Vector3(
-          ARCH_EYE_POS.x + Math.cos(mid2) * 5.05,
-          ARCH_EYE_POS.y + Math.sin(mid2) * 5.05,
+          ARCH_EYE_POS.x + Math.cos(lblAng2) * 4.55,
+          ARCH_EYE_POS.y + Math.sin(lblAng2) * 4.55,
           0.08
         ),
         {
-          fontSize: 23,
+          fontSize: 22,
           color: '#fef08a',
           bg: 'rgba(20, 16, 6, 0.82)',
           borderColor: 'rgba(250, 204, 21, 0.45)',
-          scale: 0.008,
+          scale: 0.0076,
         }
       );
       archAngleLabel2.visible = true;
@@ -1983,22 +3268,15 @@ function updateTwoDropMode(params, bounds) {
   const topDrop = new THREE.Vector3(TD_DROP_X, TD_DROP_TOP_Y, 0);
   const botDrop = new THREE.Vector3(TD_DROP_X, TD_DROP_BOT_Y, 0);
 
-  // Parallel incoming golden sunlight rays (from high-left Sun direction down-right)
   const sunDir = new THREE.Vector3(0.92, -0.39, 0).normalize();
   const topHitIn = topDrop.clone().add(new THREE.Vector3(-TD_DROP_R * 0.85, TD_DROP_R * 0.4, 0));
   const botHitIn = botDrop.clone().add(new THREE.Vector3(-TD_DROP_R * 0.85, TD_DROP_R * 0.4, 0));
   tdSunRayTop.setEndpoints(topHitIn.clone().addScaledVector(sunDir, -9.8), topHitIn, 0.94, 0xfde047);
   tdSunRayBot.setEndpoints(botHitIn.clone().addScaledVector(sunDir, -9.8), botHitIn, 0.94, 0xfde047);
 
-  // Exact exit vertices facing observer's eye
   const topExit = topDrop.clone().add(new THREE.Vector3(-TD_DROP_R * 0.82, -TD_DROP_R * 0.48, 0));
   const botExit = botDrop.clone().add(new THREE.Vector3(-TD_DROP_R * 0.82, -TD_DROP_R * 0.48, 0));
 
-  // Color & angle assignments:
-  // Primary: Red steeper (φ₁_red > φ₁_violet) → Upper drop sends Red to eye, Violet OVER head;
-  //          Lower drop sends Violet to eye, Red BELOW eye.
-  // Secondary: Violet steeper (φ₂_violet > φ₂_red) → Upper drop sends Violet to eye, Red OVER head;
-  //          Lower drop sends Red to eye, Violet BELOW eye.
   const topHitColor = isSecondary ? 0xa78bfa : 0xf87171;
   const topMissColor = isSecondary ? 0xf87171 : 0xa78bfa;
   const botHitColor = isSecondary ? 0xf87171 : 0xa78bfa;
@@ -2012,17 +3290,14 @@ function updateTwoDropMode(params, bounds) {
   const topAngleVal = isSecondary ? phi2Violet : phi1Red;
   const botAngleVal = isSecondary ? phi2Red : phi1Violet;
 
-  // Rays to eye (bold)
   tdTopEyeRay.setEndpoints(topExit, TD_EYE_POS, 0.98, topHitColor);
   tdBotEyeRay.setEndpoints(botExit, TD_EYE_POS, 0.98, botHitColor);
 
-  // Passing (missed) rays with clearly exaggerated vertical miss so students instantly read it
   const topMissEnd = new THREE.Vector3(TD_EYE_POS.x - 1.2, TD_EYE_POS.y + 1.55, 0);
   const botMissEnd = new THREE.Vector3(TD_EYE_POS.x - 1.2, TD_EYE_POS.y - 1.45, 0);
   tdTopMissRay.setEndpoints(topExit, topMissEnd, 0.78, topMissColor);
   tdBotMissRay.setEndpoints(botExit, botMissEnd, 0.78, botMissColor);
 
-  // Subtle internal bounce trace inside each magnified droplet
   if (!isSecondary) {
     const tB = topDrop.clone().add(new THREE.Vector3(TD_DROP_R * 0.94, 0.05, 0));
     tdTopInternalA.setEndpoints(topHitIn, tB, 0.7, 0xfef08a);
@@ -2047,7 +3322,6 @@ function updateTwoDropMode(params, bounds) {
     tdBotInternalC.setEndpoints(bB2, botExit, 0.76, botHitColor);
   }
 
-  // Collinear dashed backward extensions projecting onto the vertical Perceived Spectrum Bar
   const barLeftX = TD_BAR_X - 0.36;
   const topSlope = (topDrop.y - TD_EYE_POS.y) / (topDrop.x - TD_EYE_POS.x);
   const botSlope = (botDrop.y - TD_EYE_POS.y) / (botDrop.x - TD_EYE_POS.x);
@@ -2059,7 +3333,6 @@ function updateTwoDropMode(params, bounds) {
   tdBarMat.map = isSecondary ? tdBarTexSecondary : tdBarTexPrimary;
   tdBarMat.needsUpdate = true;
 
-  // Angle arcs from horizontal eye line to each droplet line-of-sight
   const angTop = Math.atan2(topExit.y - TD_EYE_POS.y, topExit.x - TD_EYE_POS.x);
   const angBot = Math.atan2(botExit.y - TD_EYE_POS.y, botExit.x - TD_EYE_POS.x);
   setArcGeometry(tdArcTop, TD_EYE_POS, 2.25, 0, angTop, 0.04);
@@ -2067,7 +3340,6 @@ function updateTwoDropMode(params, bounds) {
   tdArcTop.material.color.setHex(topHitColor);
   tdArcBot.material.color.setHex(botHitColor);
 
-  // Floating crisp annotations
   tdTopDropLabel = replaceLabel(
     twoDropGroup,
     tdTopDropLabel,
@@ -2207,7 +3479,7 @@ function updateSingleDropMode(params) {
       const outEnd = p2.clone().addScaledVector(tr.dirOut, EMERGENT_PRIMARY_LEN);
       pSeg1Rays[i].setEndpoints(p0, p1, isWhite ? 0.68 : 0.95, col);
       pSeg2Rays[i].setEndpoints(p1, p2, isWhite ? 0.68 : 0.95, col);
-      pExitRays[i].setEndpoints(p2, outEnd, (isWhite ? 0.86 : 1.0) * activeOpacity, col);
+      pExitRays[i].setEndpoints(p2, outEnd, (isWhite ? 0.88 : 1.0) * activeOpacity, col);
     }
 
     const exitP = pRefTrace.worldPoints[2];
@@ -2255,7 +3527,7 @@ function updateSingleDropMode(params) {
       sSeg1Rays[i].setEndpoints(p0, p1, isWhite ? 0.56 : 0.85, col);
       sSeg2Rays[i].setEndpoints(p1, p2, isWhite ? 0.56 : 0.85, col);
       sSeg3Rays[i].setEndpoints(p2, p3, isWhite ? 0.56 : 0.85, col);
-      sExitRays[i].setEndpoints(p3, outEnd, (isWhite ? 0.76 : 0.92) * activeOpacity, col);
+      sExitRays[i].setEndpoints(p3, outEnd, (isWhite ? 0.78 : 0.92) * activeOpacity, col);
     }
 
     const exitP = sRefTrace.worldPoints[3];
@@ -2280,6 +3552,7 @@ function updateSingleDropMode(params) {
 const rainbowExperiment = {
   id: 'rainbow',
   hideOpticalBench: true,
+  sceneBackground: 0x16243d,
   title: 'Primary & Secondary Rainbow',
   shortTitle: 'Rainbow',
   formulaPreview: 'φ₁ ≈ 42° · φ₂ ≈ 51°',
@@ -2292,8 +3565,8 @@ const rainbowExperiment = {
     <line x1="1" y1="14" x2="17" y2="14" stroke="#64748b" stroke-width="1" stroke-linecap="round"/>
   </svg>`,
   cameraPreset: {
-    pos3D: [-8.5, 5.2, 21.5],
-    target3D: [1.0, 2.8, 0],
+    pos3D: [-8.4, 5.4, 24.4],
+    target3D: [-0.8, 3.6, 0],
     view2D: 'side',
     orthoHeight: 13.8,
     target2D: [0.5, 2.8, 0],
@@ -2305,6 +3578,9 @@ const rainbowExperiment = {
     impactB: 0.86,
     nWater: 1.333,
     showConeRays: true,
+    highAltitude: false,
+    polaroidView: false,
+    polaroidAngle: 0,
     sourceMode: 'white',
     wavelength: 650,
   },
@@ -2346,6 +3622,31 @@ const rainbowExperiment = {
       type: 'toggle',
       label: 'Show Cone Rays',
       enabledWhen: (p) => p.sceneMode === 'arch3d',
+    },
+    {
+      key: 'highAltitude',
+      type: 'toggle',
+      label: 'Airplane View (Full 360° Circle)',
+      hint: 'Lift observer high into the sky to reveal the complete circular 42° rainbow cone!',
+      enabledWhen: (p) => p.sceneMode === 'arch3d',
+    },
+    {
+      key: 'polaroidView',
+      type: 'toggle',
+      label: 'View Through Polaroid Filter',
+      enabledWhen: (p) => p.sceneMode === 'arch3d',
+    },
+    {
+      key: 'polaroidAngle',
+      type: 'range',
+      label: 'Polaroid Axis φ',
+      min: 0,
+      max: 180,
+      step: 5,
+      unit: '°',
+      decimals: 0,
+      hint: 'Rainbow light is ~96% tangentially polarised — rotating Polaroid dims segments perpendicular to its axis!',
+      enabledWhen: (p) => p.sceneMode === 'arch3d' && Boolean(p.polaroidView),
     },
     {
       key: 'impactB',
@@ -2410,7 +3711,7 @@ const rainbowExperiment = {
       depthWrite: false,
       fog: false,
     });
-    skyDomeMesh = new THREE.Mesh(new THREE.SphereGeometry(92, 48, 32), skyDomeMat);
+    skyDomeMesh = new THREE.Mesh(new THREE.SphereGeometry(92, 56, 36), skyDomeMat);
     skyDomeMesh.renderOrder = -10;
     root.add(skyDomeMesh);
 
@@ -2463,26 +3764,43 @@ const rainbowExperiment = {
     let note;
 
     if (sceneMode === 'arch3d') {
-      const belowHorizon = Number.isFinite(archMetrics.apex1Alt) && archMetrics.apex1Alt <= 0;
+      const isHigh = Boolean(params.highAltitude);
+      const isPol = Boolean(params.polaroidView);
+      const polAngle = params.polaroidAngle ?? 0;
+      const belowHorizon = !isHigh && Number.isFinite(archMetrics.apex1Alt) && archMetrics.apex1Alt <= 0;
       badge = belowHorizon
         ? { text: 'Sun Too High (> 42°)', tone: 'warn' }
-        : { text: '3D Viewing Cone', tone: 'good' };
+        : isHigh && isPol
+          ? { text: '360° Circle · Polaroid', tone: 'good' }
+          : isHigh
+            ? { text: 'Full 360° Rainbow Cone', tone: 'good' }
+            : isPol
+              ? { text: 'Polaroid Filter Active', tone: 'info' }
+              : { text: '3D Viewing Cone', tone: 'good' };
       metrics = [
         { label: 'Sun Altitude', value: `${sunAltitude}°` },
         {
-          label: 'Primary Apex',
-          value: Number.isFinite(archMetrics.apex1Alt)
-            ? `${Math.max(0, archMetrics.apex1Alt).toFixed(1)}°`
-            : '—',
-          tone: belowHorizon ? 'warn' : 'accent',
+          label: isHigh ? 'Bow Geometry' : 'Primary Apex',
+          value: isHigh
+            ? 'Full 360°'
+            : Number.isFinite(archMetrics.apex1Alt)
+              ? `${Math.max(0, archMetrics.apex1Alt).toFixed(1)}°`
+              : '—',
+          tone: belowHorizon ? 'warn' : isHigh ? 'good' : 'accent',
         },
         { label: 'φ₁ (Red)', value: Number.isFinite(phi1Red) ? `${phi1Red.toFixed(1)}°` : '—' },
         { label: 'φ₂ (Red)', value: Number.isFinite(phi2Red) ? `${phi2Red.toFixed(1)}°` : '—' },
-        { label: 'n(589 nm)', value: nWater.toFixed(3) },
+        isPol
+          ? { label: 'Polaroid φ', value: `${polAngle}°`, tone: 'accent' }
+          : { label: 'n(589 nm)', value: nWater.toFixed(3) },
       ];
       note = belowHorizon
         ? 'Above ~42° solar altitude the primary rainbow lies completely below the horizon! Only the faint top of the secondary bow (51°) can remain.'
-        : "Every raindrop at φ₁ ≈ 42° from the anti-solar point directs red light to the observer's eye — forming a cone centered on the shadow of your head.";
+        : isPol
+          ? `Internal reflection near Brewster's angle makes rainbow light ~96% tangentially polarised! At Polaroid Axis φ = ${polAngle}°, segments perpendicular to the filter axis dim via Malus's law.`
+          : isHigh
+            ? 'Rainbows are complete 360° cones centered on the anti-solar point! From an airplane high above the ground, the horizon no longer cuts off the lower half — revealing full concentric Primary (42°) and Secondary (51°) circles.'
+            : "Every raindrop at φ₁ ≈ 42° from the anti-solar point directs red light to the observer's eye — forming a cone centered on the shadow of your head.";
     } else if (sceneMode === 'twoDrop') {
       const isSec = rainbowOrder === 'secondary';
       badge = { text: isSec ? 'Reversed Order (2×)' : 'Primary Order (1×)', tone: 'info' };
@@ -2541,12 +3859,29 @@ const rainbowExperiment = {
     const isCaustic =
       sceneMode === 'singleDrop' &&
       (dropMetrics.nearPrimaryPeak || dropMetrics.nearSecondaryPeak);
+    const isArchHigh = sceneMode === 'arch3d' && Boolean(params.highAltitude);
+    const isArchPol = sceneMode === 'arch3d' && Boolean(params.polaroidView);
+    const skyBadge = isCaustic
+      ? 'Caustic!'
+      : isArchHigh && isArchPol
+        ? `360° · φ ${params.polaroidAngle ?? 0}°`
+        : isArchHigh
+          ? 'Full 360°'
+          : isArchPol
+            ? `Polaroid ${params.polaroidAngle ?? 0}°`
+            : sceneMode === 'arch3d'
+              ? `Alt ${sunAltitude}°`
+              : '40°–53°';
+    const skyCaption = isArchPol
+      ? `Tangential polarisation modulated by Polaroid filter (φ = ${params.polaroidAngle ?? 0}°).`
+      : isArchHigh
+        ? 'Complete concentric 360° Primary (42°) & Secondary (51°) circles around the anti-solar point.'
+        : "Primary bow (42°, Red outside) · Alexander's Dark Band · Secondary bow (51°, Red inside).";
     uiBridge?.setImagePreview({
       title: 'Sky View (Looking Away from Sun)',
-      badge: isCaustic ? 'Caustic!' : sceneMode === 'arch3d' ? `Alt ${sunAltitude}°` : '40°–53°',
-      badgeTone: isCaustic ? 'real' : '',
-      caption:
-        "Primary bow (42°, Red outside) · Alexander's Dark Band · Secondary bow (51°, Red inside).",
+      badge: skyBadge,
+      badgeTone: isCaustic || isArchHigh ? 'real' : '',
+      caption: skyCaption,
       draw: (ctx, w, h) =>
         drawSkyPreview(ctx, w, h, params, bounds, {
           phi1Active: dropMetrics ? dropMetrics.pRefTrace.phiDeg : phi1Red,
@@ -2692,32 +4027,70 @@ const rainbowExperiment = {
     if (!root || !latestParams) return;
 
     if (latestParams.sceneMode === 'arch3d') {
-      // Gentle falling rain curtain shimmer
+      const isHigh = Boolean(latestParams.highAltitude);
+      // Shimmering diagonal rain curtain falling gently across the rain shaft & clipped strictly at active floor
       if (archRainLines && archRainBase) {
         const pos = archRainLines.geometry.attributes.position;
-        const heightSpan = 12.0;
+        const floorY = isHigh ? -12.0 : GROUND_Y;
+        const heightSpan = isHigh ? 23.0 : 12.6;
         for (let i = 0; i < RAIN_STREAK_COUNT; i += 1) {
           const r = archRainBase[i];
-          const fall = ((elapsed * r.speed + i * 0.7) % heightSpan);
-          const yTop = GROUND_Y + heightSpan - fall;
+          const fall = (elapsed * r.speed + r.phase) % heightSpan;
+          const yTop = floorY + heightSpan - fall;
+          const yBot = Math.max(floorY + 0.04, yTop - r.len);
           const xTop = r.x - fall * 0.14;
+          const xBot = xTop - (yTop - yBot) * 0.14;
           pos.setXYZ(i * 2, xTop, yTop, r.z);
-          pos.setXYZ(i * 2 + 1, xTop - 0.08, yTop - r.len, r.z);
+          pos.setXYZ(i * 2 + 1, xBot, yBot, r.z);
         }
         pos.needsUpdate = true;
+        archRainLines.material.opacity = 0.25 + 0.05 * Math.sin(elapsed * 2.1);
       }
+
+      // Gentle breathing on radiant Sun corona & slow starburst shimmer
+      if (archSunCoronaInner && archSunCoronaOuter && archSunBurstSprite) {
+        const breath = 1 + 0.045 * Math.sin(elapsed * 2.0);
+        archSunCoronaInner.scale.set(3.2 * breath, 3.2 * breath, 1);
+        archSunCoronaOuter.scale.set(6.2 * (1 + 0.03 * Math.cos(elapsed * 1.4)), 6.2 * (1 + 0.03 * Math.cos(elapsed * 1.4)), 1);
+        archSunBurstSprite.material.rotation = elapsed * 0.06;
+        archSunBurstSprite.material.opacity = 0.64 + 0.1 * Math.sin(elapsed * 2.3);
+      }
+
+      // Tranquil cloud drift (plus lower cloud bank & subtle aviation nav-light pulse in Airplane View)
+      for (let i = 0; i < archClouds.length; i += 1) {
+        const cl = archClouds[i];
+        cl.position.x = cl.userData.baseX + Math.sin(elapsed * cl.userData.drift + i * 1.3) * 0.45;
+      }
+      if (isHigh) {
+        for (let i = 0; i < archLowerClouds.length; i += 1) {
+          const lc = archLowerClouds[i];
+          lc.position.x = lc.userData.baseX + Math.sin(elapsed * lc.userData.drift + i * 1.7) * 0.55;
+        }
+        const navPulse = 0.78 + 0.22 * Math.sin(elapsed * 4.2);
+        if (archWingNavPort) archWingNavPort.material.opacity = navPulse;
+        if (archWingNavStbd) archWingNavStbd.material.opacity = navPulse;
+      }
+
       // Subtle warm pulse on anti-solar marker
       if (archAntiSolarDot) {
         archAntiSolarDot.scale.setScalar(1 + 0.12 * Math.sin(elapsed * 2.6));
       }
     } else if (latestParams.sceneMode === 'twoDrop') {
-      // Gentle solar corona breathing
+      // Radiant layered solar corona breathing & slow diffraction shimmer
       if (tdSunCorona) {
-        const sc = 5.4 + 0.25 * Math.sin(elapsed * 2.2);
+        const sc = 4.8 + 0.22 * Math.sin(elapsed * 2.1);
         tdSunCorona.scale.set(sc, sc, 1);
       }
+      if (tdSunOuterHalo) {
+        const scOut = 8.4 + 0.3 * Math.cos(elapsed * 1.5);
+        tdSunOuterHalo.scale.set(scOut, scOut, 1);
+      }
+      if (tdSunBurstSprite) {
+        tdSunBurstSprite.material.rotation = elapsed * 0.08;
+        tdSunBurstSprite.material.opacity = 0.66 + 0.1 * Math.sin(elapsed * 2.4);
+      }
     } else {
-      // Single-droplet Descartes caustic glow pulse
+      // Single-droplet Descartes caustic glow pulse + Fresnel shimmer
       const pulse = 1 + 0.12 * Math.sin(elapsed * 4.5);
       if (pBounceGlow) {
         pBounceGlow.scale.setScalar(causticPrimaryActive ? pulse * 1.25 : 0.9);
@@ -2732,7 +4105,13 @@ const rainbowExperiment = {
         sBounceGlow2.material.opacity = sOp;
       }
       if (rimMat) {
-        rimMat.opacity = causticPrimaryActive || causticSecondaryActive ? 0.92 : 0.72;
+        rimMat.opacity = causticPrimaryActive || causticSecondaryActive ? 0.88 : 0.68;
+      }
+      if (dropletFresnelMat) {
+        dropletFresnelMat.uniforms.uIntensity.value =
+          causticPrimaryActive || causticSecondaryActive
+            ? 0.96 + 0.08 * Math.sin(elapsed * 4.2)
+            : 0.82;
       }
     }
   },
@@ -2778,6 +4157,9 @@ const rainbowExperiment = {
     archBowSecondaryLabel = null;
     archAlexLabel = null;
     archSunMarker = null;
+    archSunCoronaInner = null;
+    archSunCoronaOuter = null;
+    archSunBurstSprite = null;
     archSunRays = [];
     archSunArrowheads = [];
     archConeRays = [];
@@ -2789,9 +4171,21 @@ const rainbowExperiment = {
     archRainLines = null;
     archRainBase = null;
     archConeRayGroup = null;
+    archClouds = [];
+    archTerrainGroup = null;
+    archGroundDeck = null;
+    archSkyPlatform = null;
+    archObsLabel = null;
+    archLowerClouds = [];
+    archPolaroidLens = null;
+    archPolaroidRotor = null;
+    archWingNavPort = null;
+    archWingNavStbd = null;
 
     tdSunGroup = null;
     tdSunCorona = null;
+    tdSunOuterHalo = null;
+    tdSunBurstSprite = null;
     tdDropTopGroup = null;
     tdDropBotGroup = null;
     tdDropTopMat = null;
@@ -2829,6 +4223,7 @@ const rainbowExperiment = {
     tdBotDropLabel = null;
 
     dropletMat = null;
+    dropletFresnelMat = null;
     rimMat = null;
     primaryGroup = null;
     secondaryGroup = null;

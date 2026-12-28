@@ -34,6 +34,128 @@ const WHITE_REF_WAVELENGTHS = [
   { key: 'red', nm: WHITE_MAX_NM, tone: 'rose' },
 ];
 
+/**
+ * Authentic NIST Atomic Emission Lamp Spectra (visible wavelengths in nm
+ * and perceptual relative intensities).
+ */
+const ATOMIC_ELEMENTS = {
+  hydrogen: {
+    id: 'hydrogen',
+    name: 'Hydrogen (Balmer Series)',
+    shortName: 'Hydrogen',
+    symbol: 'H',
+    seriesShort: 'BALMER SERIES',
+    caption: 'Balmer series (n → 2)',
+    dischargeDesc: 'pink-magenta',
+    badgeTone: 'virtual',
+    angleDecimals: 1,
+    lampRgb: {
+      r: 1.0,
+      g: 0.41,
+      b: 0.72,
+      r255: 255,
+      g255: 104,
+      b255: 184,
+      hex: 0xff68b8,
+      css: 'rgb(255, 104, 184)',
+    },
+    lines: [
+      { nm: 656.3, label: 'Hα', tableLabel: 'Hα 656.3', badgeLabel: 'Hα 656.3 nm', intensity: 1.0, tone: 'rose' },
+      { nm: 486.1, label: 'Hβ', tableLabel: 'Hβ 486.1', badgeLabel: 'Hβ 486.1 nm', intensity: 0.88, tone: 'accent' },
+      { nm: 434.0, label: 'Hγ', tableLabel: 'Hγ 434.0', badgeLabel: 'Hγ 434.0 nm', intensity: 0.72, tone: 'accent' },
+      { nm: 410.2, label: 'Hδ', tableLabel: 'Hδ 410.2', badgeLabel: 'Hδ 410.2 nm', intensity: 0.55, tone: 'accent' },
+    ],
+  },
+  sodium: {
+    id: 'sodium',
+    name: 'Sodium (D-Doublet)',
+    shortName: 'Sodium',
+    symbol: 'Na',
+    seriesShort: 'D-DOUBLET',
+    caption: 'Iconic D₁/D₂ golden doublet',
+    dischargeDesc: 'golden-orange',
+    badgeTone: 'real',
+    angleDecimals: 2,
+    lampRgb: {
+      r: 1.0,
+      g: 0.68,
+      b: 0.1,
+      r255: 255,
+      g255: 174,
+      b255: 26,
+      hex: 0xffae1a,
+      css: 'rgb(255, 174, 26)',
+    },
+    lines: [
+      { nm: 589.0, label: 'D₂', tableLabel: 'D₂ 589.0', badgeLabel: 'D₂ 589.0 nm', intensity: 1.0, tone: 'amber' },
+      { nm: 589.6, label: 'D₁', tableLabel: 'D₁ 589.6', badgeLabel: 'D₁ 589.6 nm', intensity: 0.85, tone: 'amber' },
+      { nm: 568.8, label: '568.8', tableLabel: 'Na 568.8', badgeLabel: '568.8 nm', intensity: 0.35, tone: 'emerald' },
+      { nm: 615.4, label: '615.4', tableLabel: 'Na 615.4', badgeLabel: '615.4 nm', intensity: 0.25, tone: 'amber' },
+    ],
+  },
+  mercury: {
+    id: 'mercury',
+    name: 'Mercury Discharge Lamp',
+    shortName: 'Mercury',
+    symbol: 'Hg',
+    seriesShort: 'VAPOUR LAMP',
+    caption: 'Bright green, yellow & violet lines',
+    dischargeDesc: 'icy blue-green',
+    badgeTone: '',
+    angleDecimals: 2,
+    lampRgb: {
+      r: 0.49,
+      g: 0.96,
+      b: 0.9,
+      r255: 126,
+      g255: 244,
+      b255: 230,
+      hex: 0x7ef4e6,
+      css: 'rgb(126, 244, 230)',
+    },
+    lines: [
+      { nm: 579.1, label: '579.1', tableLabel: 'Hg 579.1', badgeLabel: '579.1 nm', intensity: 0.9, tone: 'amber' },
+      { nm: 577.0, label: '577.0', tableLabel: 'Hg 577.0', badgeLabel: '577.0 nm', intensity: 0.88, tone: 'amber' },
+      { nm: 546.1, label: '546.1', tableLabel: 'Hg 546.1', badgeLabel: '546.1 nm', intensity: 1.0, tone: 'emerald' },
+      { nm: 435.8, label: '435.8', tableLabel: 'Hg 435.8', badgeLabel: '435.8 nm', intensity: 0.92, tone: 'accent' },
+      { nm: 404.7, label: '404.7', tableLabel: 'Hg 404.7', badgeLabel: '404.7 nm', intensity: 0.65, tone: 'accent' },
+    ],
+  },
+  neon: {
+    id: 'neon',
+    name: 'Neon Discharge Lamp',
+    shortName: 'Neon',
+    symbol: 'Ne',
+    seriesShort: 'GLOW DISCHARGE',
+    caption: 'Dense red-orange & yellow lines',
+    dischargeDesc: 'vivid neon red-orange',
+    badgeTone: 'real',
+    angleDecimals: 1,
+    lampRgb: {
+      r: 1.0,
+      g: 0.28,
+      b: 0.09,
+      r255: 255,
+      g255: 72,
+      b255: 24,
+      hex: 0xff4818,
+      css: 'rgb(255, 72, 24)',
+    },
+    lines: [
+      { nm: 640.2, label: '640.2', tableLabel: 'Ne 640.2', badgeLabel: '640.2 nm', intensity: 1.0, tone: 'rose' },
+      { nm: 614.3, label: '614.3', tableLabel: 'Ne 614.3', badgeLabel: '614.3 nm', intensity: 0.85, tone: 'amber' },
+      { nm: 585.2, label: '585.2', tableLabel: 'Ne 585.2', badgeLabel: '585.2 nm', intensity: 0.92, tone: 'amber' },
+      { nm: 609.6, label: '609.6', tableLabel: 'Ne 609.6', badgeLabel: '609.6 nm', intensity: 0.75, tone: 'amber' },
+      { nm: 650.7, label: '650.7', tableLabel: 'Ne 650.7', badgeLabel: '650.7 nm', intensity: 0.78, tone: 'rose' },
+      { nm: 540.1, label: '540.1', tableLabel: 'Ne 540.1', badgeLabel: '540.1 nm', intensity: 0.35, tone: 'emerald' },
+    ],
+  },
+};
+
+function formatPmAngle(thetaDeg, decimals = 1) {
+  return `±${Math.abs(thetaDeg).toFixed(decimals)}°`;
+}
+
 function computeOrderAxis(maxOrder) {
   const xBound = Math.max(2, maxOrder + 1);
   let xStep = 1;
@@ -535,6 +657,259 @@ function paintWhiteLightSpectra(ctx, screenOffset, dMeters, maxOrder) {
   paintMonoFringe(ctx, CANVAS_W / 2, { r255: 255, g255: 255, b255: 255 }, 1.0, true);
 }
 
+/**
+ * Paint a razor-sharp discrete atomic emission line onto the viewing screen canvas.
+ * Narrower slit profile than paintMonoFringe so closely spaced NIST lines stay crisp.
+ */
+function paintAtomicLine(ctx, px, rgb, intensity = 1.0, isCenter = false) {
+  const topY = 58;
+  const bottomY = CANVAS_H - 72;
+  const midY = CANVAS_H / 2;
+  const bandH = bottomY - topY;
+  const clampI = Math.max(0.18, Math.min(1.0, intensity));
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+
+  // Tight luminous spectral halo so neighboring emission lines remain clearly resolved
+  const haloR = isCenter ? 32 : 11 + 8 * clampI;
+  const haloGrad = ctx.createLinearGradient(px - haloR, 0, px + haloR, 0);
+  haloGrad.addColorStop(0.0, `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, 0)`);
+  haloGrad.addColorStop(0.35, `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, ${(0.12 * clampI).toFixed(3)})`);
+  haloGrad.addColorStop(0.5, `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, ${(0.44 * clampI).toFixed(3)})`);
+  haloGrad.addColorStop(0.65, `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, ${(0.12 * clampI).toFixed(3)})`);
+  haloGrad.addColorStop(1.0, `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, 0)`);
+  ctx.fillStyle = haloGrad;
+  ctx.fillRect(px - haloR, topY + 6, haloR * 2, bandH - 12);
+
+  // Saturated crisp slit-image emission line
+  const lineW = isCenter ? 5.5 : 2.5 + 1.3 * clampI;
+  const lineGrad = ctx.createLinearGradient(0, topY, 0, bottomY);
+  lineGrad.addColorStop(0.0, `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, 0.0)`);
+  lineGrad.addColorStop(0.09, `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, ${(0.92 * clampI).toFixed(3)})`);
+  lineGrad.addColorStop(0.5, `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, ${(0.98 * clampI).toFixed(3)})`);
+  lineGrad.addColorStop(0.91, `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, ${(0.92 * clampI).toFixed(3)})`);
+  lineGrad.addColorStop(1.0, `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, 0.0)`);
+  ctx.fillStyle = lineGrad;
+  ctx.fillRect(px - lineW / 2, topY, lineW, bandH);
+
+  // Razor-thin hot luminous core right down the slit centerline
+  const coreW = isCenter ? 2.6 : 1.1 + 0.6 * clampI;
+  const coreGrad = ctx.createLinearGradient(0, topY, 0, bottomY);
+  coreGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
+  coreGrad.addColorStop(0.16, `rgba(255, 255, 255, ${(0.58 * clampI).toFixed(3)})`);
+  coreGrad.addColorStop(0.5, `rgba(255, 255, 255, ${(0.96 * clampI).toFixed(3)})`);
+  coreGrad.addColorStop(0.84, `rgba(255, 255, 255, ${(0.58 * clampI).toFixed(3)})`);
+  coreGrad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+  ctx.fillStyle = coreGrad;
+  ctx.fillRect(px - coreW / 2, topY, coreW, bandH);
+
+  // Compact optical-axis impact gleam
+  const spotR = isCenter ? 24 : 11 + 7 * clampI;
+  const spot = ctx.createRadialGradient(px, midY, 0, px, midY, spotR);
+  spot.addColorStop(0.0, `rgba(255, 255, 255, ${(0.88 * clampI).toFixed(3)})`);
+  spot.addColorStop(0.38, `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, ${(0.48 * clampI).toFixed(3)})`);
+  spot.addColorStop(1.0, `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, 0)`);
+  ctx.fillStyle = spot;
+  ctx.beginPath();
+  ctx.arc(px, midY, spotR, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Render the classic black-background Atomic Spectrometer emission barcode preview
+ * labeled with exact NIST wavelengths (nm) and first-order diffraction angles.
+ */
+function drawAtomicSpectrometerPreview(ctx, w, h, element, dMeters) {
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = '#04070d';
+  ctx.fillRect(0, 0, w, h);
+
+  const lamp = element.lampRgb;
+
+  // Header row with glowing discharge-lamp indicator dot
+  const dotX = 13;
+  const dotY = 10;
+  const dotGlow = ctx.createRadialGradient(dotX, dotY, 0, dotX, dotY, 7);
+  dotGlow.addColorStop(0.0, 'rgba(255, 255, 255, 0.95)');
+  dotGlow.addColorStop(0.45, lamp.css);
+  dotGlow.addColorStop(1.0, `rgba(${lamp.r255}, ${lamp.g255}, ${lamp.b255}, 0)`);
+  ctx.fillStyle = dotGlow;
+  ctx.beginPath();
+  ctx.arc(dotX, dotY, 7, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.font = "700 8.5px 'JetBrains Mono', monospace";
+  ctx.fillStyle = '#e2e8f0';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`${element.symbol} · ${element.seriesShort}`, 23, 10);
+
+  ctx.font = "500 8px 'JetBrains Mono', monospace";
+  ctx.fillStyle = '#64748b';
+  ctx.textAlign = 'right';
+  ctx.fillText('380–700 nm', w - 9, 10);
+
+  // Classic pitch-black spectrometer emission barcode window
+  const stripX = 9;
+  const stripY = 18;
+  const stripW = w - 18;
+  const stripH = 54;
+
+  ctx.fillStyle = '#010307';
+  ctx.fillRect(stripX, stripY, stripW, stripH);
+
+  // Faint 50 nm vertical wavelength graticule inside barcode
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.10)';
+  ctx.lineWidth = 1;
+  for (let nm = 400; nm <= 700; nm += 50) {
+    const gx = stripX + ((nm - WHITE_MIN_NM) / (WHITE_MAX_NM - WHITE_MIN_NM)) * stripW;
+    ctx.beginPath();
+    ctx.moveTo(gx, stripY);
+    ctx.lineTo(gx, stripY + stripH);
+    ctx.stroke();
+  }
+
+  // Paint crisp glowing NIST spectral emission lines
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(stripX, stripY, stripW, stripH);
+  ctx.clip();
+  ctx.globalCompositeOperation = 'lighter';
+
+  for (const line of element.lines) {
+    const t = (line.nm - WHITE_MIN_NM) / (WHITE_MAX_NM - WHITE_MIN_NM);
+    const lx = stripX + t * stripW;
+    const rgb = wavelengthToRGB(line.nm);
+    const inten = line.intensity;
+
+    // Soft additive spectral bloom
+    const glowR = 4.5 + 4.5 * inten;
+    const gGrad = ctx.createLinearGradient(lx - glowR, 0, lx + glowR, 0);
+    gGrad.addColorStop(0.0, `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, 0)`);
+    gGrad.addColorStop(0.5, `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, ${(0.42 * inten).toFixed(3)})`);
+    gGrad.addColorStop(1.0, `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, 0)`);
+    ctx.fillStyle = gGrad;
+    ctx.fillRect(lx - glowR, stripY, glowR * 2, stripH);
+
+    // Razor-sharp emission line body
+    const lineW = 1.4 + 1.1 * inten;
+    ctx.fillStyle = `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, ${(0.45 + 0.55 * inten).toFixed(3)})`;
+    ctx.fillRect(lx - lineW / 2, stripY, lineW, stripH);
+
+    // Bright hot center slit core
+    ctx.fillStyle = `rgba(255, 255, 255, ${(0.82 * inten).toFixed(3)})`;
+    ctx.fillRect(lx - 0.45, stripY, 0.9, stripH);
+  }
+  ctx.restore();
+
+  // Crisp frame around barcode
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.36)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(stripX, stripY, stripW, stripH);
+
+  // Subtle hairline visible-spectrum reference guide bar right beneath barcode
+  const refBarY = stripY + stripH + 2;
+  const refGrad = ctx.createLinearGradient(stripX, 0, stripX + stripW, 0);
+  for (let i = 0; i <= 16; i += 1) {
+    const f = i / 16;
+    const rgb = wavelengthToRGB(WHITE_MIN_NM + f * (WHITE_MAX_NM - WHITE_MIN_NM));
+    refGrad.addColorStop(f, `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, 0.55)`);
+  }
+  ctx.fillStyle = refGrad;
+  ctx.fillRect(stripX, refBarY, stripW, 2.5);
+
+  // Wavelength scale ticks (400, 500, 600, 700 nm)
+  ctx.font = "500 8px 'JetBrains Mono', monospace";
+  ctx.fillStyle = '#94a3b8';
+  ctx.textBaseline = 'top';
+  for (const tk of [400, 500, 600, 700]) {
+    const tx = stripX + ((tk - WHITE_MIN_NM) / (WHITE_MAX_NM - WHITE_MIN_NM)) * stripW;
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.48)';
+    ctx.beginPath();
+    ctx.moveTo(tx, refBarY + 2.5);
+    ctx.lineTo(tx, refBarY + 5.5);
+    ctx.stroke();
+    ctx.textAlign = tk === 700 ? 'right' : 'center';
+    ctx.fillText(tk === 700 ? '700 nm' : String(tk), tx, refBarY + 6.5);
+  }
+
+  // Exact nm NIST wavelength chips arranged in a crisp 2-column grid
+  const cols = 2;
+  const rows = Math.ceil(element.lines.length / cols);
+  const padX = 9;
+  const gapX = 5;
+  const gapY = rows <= 2 ? 6 : 4;
+  const cellW = (w - padX * 2 - gapX) / cols;
+  const cellH = rows <= 2 ? 30 : 21;
+  const yStart = rows <= 2 ? 97 : 93;
+  const angleDec = element.angleDecimals ?? 1;
+
+  for (let i = 0; i < element.lines.length; i += 1) {
+    const line = element.lines[i];
+    const rgb = wavelengthToRGB(line.nm);
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const cx = padX + col * (cellW + gapX);
+    const cy = yStart + row * (cellH + gapY);
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    ctx.beginPath();
+    ctx.roundRect(cx, cy, cellW, cellH, 4);
+    ctx.fill();
+
+    ctx.strokeStyle = `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, 0.34)`;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Glowing vertical spectral color swatch bar
+    ctx.fillStyle = rgb.css;
+    ctx.fillRect(cx + 4, cy + 3.5, 3, cellH - 7);
+
+    const sin1 = (line.nm * 1e-9) / dMeters;
+    const theta1Str = Math.abs(sin1) < 1 ? `${radToDeg(Math.asin(sin1)).toFixed(angleDec)}°` : '—';
+
+    if (rows <= 2) {
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.font = "700 8.5px 'JetBrains Mono', monospace";
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText(line.badgeLabel, cx + 11, cy + 4.5);
+
+      ctx.font = "500 7.5px 'JetBrains Mono', monospace";
+      ctx.fillStyle = '#7dd3fc';
+      ctx.fillText(`θ₁ ${theta1Str}`, cx + 11, cy + 16.5);
+
+      // Compact relative-intensity bar on lower right
+      const barMaxW = 24;
+      const barX = cx + cellW - barMaxW - 5;
+      const barY = cy + 19.5;
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.16)';
+      ctx.fillRect(barX, barY, barMaxW, 3);
+      ctx.fillStyle = rgb.css;
+      ctx.fillRect(barX, barY, Math.max(2, barMaxW * line.intensity), 3);
+    } else {
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = "600 8.5px 'JetBrains Mono', monospace";
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText(line.badgeLabel, cx + 10.5, cy + cellH / 2 - 0.5);
+
+      ctx.textAlign = 'right';
+      ctx.font = "500 7.5px 'JetBrains Mono', monospace";
+      ctx.fillStyle = '#7dd3fc';
+      ctx.fillText(theta1Str, cx + cellW - 4.5, cy + cellH / 2 - 0.5);
+
+      // Subtle relative-intensity underline along chip bottom
+      const barMaxW = cellW - 14;
+      ctx.fillStyle = `rgba(${rgb.r255}, ${rgb.g255}, ${rgb.b255}, 0.65)`;
+      ctx.fillRect(cx + 10, cy + cellH - 2.5, Math.max(3, barMaxW * line.intensity), 1.5);
+    }
+  }
+}
+
 // ─── Module State ────────────────────────────────────────────────────
 let uiRef = null;
 let rootGroup = null;
@@ -579,7 +954,7 @@ export default {
   shortTitle: 'Grating',
   formulaPreview: 'd sinθₘ = mλ',
   description:
-    'Observe crisp monochromatic principal maxima or continuous dispersed white-light spectra obeying the exact grating equation d sinθₘ = mλ, including higher-order spectral overlap.',
+    'Observe crisp monochromatic principal maxima, continuous dispersed white-light spectra, or authentic NIST atomic emission lamps obeying d sinθₘ = mλ, including higher-order spectral overlap.',
   iconSvg: `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="1.5" y1="9" x2="6.5" y2="9"/><line x1="6.5" y1="2.5" x2="6.5" y2="15.5" stroke-dasharray="1.8 1.5"/><line x1="6.5" y1="9" x2="16.5" y2="9"/><line x1="6.5" y1="9" x2="16" y2="4.2"/><line x1="6.5" y1="9" x2="16" y2="13.8"/><line x1="6.5" y1="9" x2="13.2" y2="1.8" opacity="0.65"/><line x1="6.5" y1="9" x2="13.2" y2="16.2" opacity="0.65"/></svg>`,
   cameraPreset: {
     pos3D: [1.8, 10.2, 18.2],
@@ -591,6 +966,7 @@ export default {
   defaultParams: {
     linesPerMm: 450,
     sourceMode: 'white',
+    atomicElement: 'hydrogen',
     wavelength: 550,
     D: 1.0,
   },
@@ -602,7 +978,21 @@ export default {
       options: [
         { label: 'Monochromatic', value: 'mono' },
         { label: 'White Light', value: 'white' },
+        { label: 'Atomic Lamp', value: 'atomic' },
       ],
+    },
+    {
+      key: 'atomicElement',
+      type: 'segmented',
+      label: 'Atomic Element',
+      options: [
+        { label: 'Hydrogen', value: 'hydrogen' },
+        { label: 'Sodium', value: 'sodium' },
+        { label: 'Mercury', value: 'mercury' },
+        { label: 'Neon', value: 'neon' },
+      ],
+      enabledWhen: (p) => p.sourceMode === 'atomic',
+      hint: 'Discrete atomic emission lines obeying d sinθₘ = mλ',
     },
     {
       key: 'linesPerMm',
@@ -754,7 +1144,13 @@ export default {
     if (!rootGroup || !dynamicGroup || !screenCtx) return;
 
     const linesPerMm = Number(params.linesPerMm) || 450;
-    const sourceMode = params.sourceMode === 'mono' ? 'mono' : 'white';
+    const sourceMode =
+      params.sourceMode === 'mono'
+        ? 'mono'
+        : params.sourceMode === 'atomic'
+          ? 'atomic'
+          : 'white';
+    const element = ATOMIC_ELEMENTS[params.atomicElement] || ATOMIC_ELEMENTS.hydrogen;
     const wavelength = Number(params.wavelength) || 550;
     const D = Number(params.D) || 1.0;
 
@@ -769,9 +1165,10 @@ export default {
     clearDynamicGroup();
 
     // Update source emitter color and incident beam
-    const isWhite = sourceMode === 'white';
+    const isMono = sourceMode === 'mono';
+    const isAtomic = sourceMode === 'atomic';
     const monoRgb = wavelengthToRGB(wavelength);
-    const beamHex = isWhite ? 0xffffff : monoRgb.hex;
+    const beamHex = isMono ? monoRgb.hex : isAtomic ? element.lampRgb.hex : 0xffffff;
 
     if (typeof laserModel.userData?.setColor === 'function') {
       laserModel.userData.setColor(beamHex);
@@ -790,7 +1187,10 @@ export default {
 
     const origin = new THREE.Vector3(GRATING_X, AXIS_Y, 0);
 
-    if (!isWhite) {
+    if (isMono) {
+      if (typeof uiRef?.setImagePreview === 'function') {
+        uiRef.setImagePreview(null);
+      }
       // ─── Monochromatic Laser Mode ─────────────────────────────────
       const { maxOrder, orders } = gratingOrderAngles(linesPerMm, wavelength);
       const onScreenLabels = [];
@@ -996,7 +1396,394 @@ export default {
           },
         });
       }
+    } else if (isAtomic) {
+      // ─── Atomic Emission Lamp Mode (NIST Discrete Spectra) ───────
+      const lampRgb = element.lampRgb;
+      const lineCount = element.lines.length;
+      const angleDec = element.angleDecimals ?? 1;
+
+      // Central m = 0 beam glowing in the blended discharge-lamp hue
+      const centralRay = createLaserRay(lampRgb.hex, 0.046, 0.135);
+      centralRay.setEndpoints(origin, new THREE.Vector3(screenX, AXIS_Y, 0), 1.0, lampRgb.hex);
+      dynamicGroup.add(centralRay);
+
+      const centerDot = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: glowDotTex,
+          color: lampRgb.hex,
+          blending: THREE.AdditiveBlending,
+          transparent: true,
+          opacity: 0.96,
+          depthWrite: false,
+          toneMapped: false,
+        })
+      );
+      centerDot.position.set(screenX - 0.04, AXIS_Y, 0);
+      centerDot.scale.set(0.6, 0.6, 1);
+      centerDot.renderOrder = 14;
+      dynamicGroup.add(centerDot);
+
+      const centerLabel = createTextSprite('m = 0', {
+        fontSize: 28,
+        color: '#ffffff',
+        bg: 'rgba(8, 13, 24, 0.86)',
+        borderColor: lampRgb.css,
+        paddingX: 12,
+        paddingY: 7,
+        scale: 0.0102,
+      });
+      centerLabel.position.set(screenX - 0.15, AXIS_Y + 2.15, 0);
+      dynamicGroup.add(centerLabel);
+
+      // Paint central m = 0 discharge slit fringe on viewing screen
+      paintAtomicLine(screenCtx, CANVAS_W / 2, lampRgb, 1.0, true);
+
+      // Track per-order anchors for clean floating labels, graph data, and screen callouts
+      const lineOrderData = [];
+      let maxOrderAtomic = 0;
+      let totalSpectralRays = 0;
+      const onScreenOrderAnchors = new Map();
+      const offScreenOrderAnchors = new Map();
+      const firstOrderScreenTags = [];
+
+      for (let lineIdx = 0; lineIdx < lineCount; lineIdx += 1) {
+        const line = element.lines[lineIdx];
+        const rgb = wavelengthToRGB(line.nm);
+        const { maxOrder, orders } = gratingOrderAngles(linesPerMm, line.nm);
+        if (maxOrder > maxOrderAtomic) maxOrderAtomic = maxOrder;
+        lineOrderData.push({ line, rgb, maxOrder, orders });
+
+        // Sub-millimeter vertical separation prevents z-fighting on tight doublets (e.g. Na D1/D2)
+        const yOffset = (lineIdx - (lineCount - 1) / 2) * 0.0025;
+        const lineOrigin = new THREE.Vector3(GRATING_X, AXIS_Y + yOffset, 0);
+
+        for (const order of orders) {
+          const { m, sinTheta, thetaRad, thetaDeg } = order;
+          if (m === 0) continue;
+
+          totalSpectralRays += 1;
+          const absM = Math.abs(m);
+          const cosT = Math.cos(thetaRad);
+          const zHit = screenOffset * Math.tan(thetaRad);
+          const hitsScreen = Math.abs(zHit) <= SCREEN_HALF_W;
+
+          const orderFalloff = Math.max(0.32, 1.0 - (absM - 1) * 0.13);
+          const strength = Math.max(0.22, line.intensity * orderFalloff);
+          const rayLen = hitsScreen
+            ? screenOffset / cosT
+            : Math.min(MAX_OFFSCREEN_LEN, screenOffset / cosT);
+
+          const endPt = new THREE.Vector3(
+            GRATING_X + rayLen * cosT,
+            AXIS_Y + yOffset,
+            rayLen * sinTheta
+          );
+
+          const rayRadius = 0.017 + 0.012 * line.intensity;
+          const glowRadius = 0.048 + 0.032 * line.intensity;
+          const ray = createLaserRay(rgb.hex, rayRadius, glowRadius);
+          ray.setEndpoints(
+            lineOrigin,
+            endPt,
+            hitsScreen ? strength : strength * 0.52,
+            rgb.hex
+          );
+          dynamicGroup.add(ray);
+
+          if (hitsScreen) {
+            const px = ((zHit / SCREEN_WIDTH) + 0.5) * CANVAS_W;
+            paintAtomicLine(screenCtx, px, rgb, strength, false);
+
+            const hitDot = new THREE.Sprite(
+              new THREE.SpriteMaterial({
+                map: glowDotTex,
+                color: rgb.hex,
+                blending: THREE.AdditiveBlending,
+                transparent: true,
+                opacity: Math.min(0.95, 0.88 * strength),
+                depthWrite: false,
+                toneMapped: false,
+              })
+            );
+            hitDot.position.set(screenX - 0.04, AXIS_Y + yOffset, zHit);
+            const dotScale = 0.24 + 0.16 * line.intensity;
+            hitDot.scale.set(dotScale, dotScale, 1);
+            hitDot.renderOrder = 12;
+            dynamicGroup.add(hitDot);
+
+            if (absM === 1) {
+              firstOrderScreenTags.push({
+                px,
+                label: line.label === line.nm.toFixed(1) ? `${line.nm.toFixed(1)}` : `${line.label}`,
+                rgb,
+                intensity: line.intensity,
+              });
+            }
+
+            const prevAnchor = onScreenOrderAnchors.get(m);
+            if (!prevAnchor || line.intensity > prevAnchor.intensity) {
+              onScreenOrderAnchors.set(m, { m, zHit, thetaDeg, intensity: line.intensity, css: rgb.css });
+            }
+          } else {
+            const cueLen = Math.min(rayLen + 0.48, MAX_OFFSCREEN_LEN + 0.48);
+            const cueEnd = new THREE.Vector3(
+              GRATING_X + cueLen * cosT,
+              AXIS_Y + yOffset,
+              cueLen * sinTheta
+            );
+            const dashedCue = createDashedLine(
+              endPt,
+              cueEnd,
+              rgb.hex,
+              0.15,
+              0.12,
+              Math.max(0.24, 0.46 * strength)
+            );
+            dynamicGroup.add(dashedCue);
+
+            const tipDot = new THREE.Sprite(
+              new THREE.SpriteMaterial({
+                map: glowDotTex,
+                color: rgb.hex,
+                blending: THREE.AdditiveBlending,
+                transparent: true,
+                opacity: Math.max(0.32, 0.62 * strength),
+                depthWrite: false,
+                toneMapped: false,
+              })
+            );
+            tipDot.position.copy(endPt);
+            tipDot.scale.set(0.24, 0.24, 1);
+            tipDot.renderOrder = 11;
+            dynamicGroup.add(tipDot);
+
+            const prevOff = offScreenOrderAnchors.get(m);
+            if (!prevOff || line.intensity > prevOff.intensity) {
+              offScreenOrderAnchors.set(m, {
+                m,
+                lx: cueEnd.x + 0.2 * cosT,
+                lz: cueEnd.z + 0.2 * sinTheta,
+                thetaDeg,
+                intensity: line.intensity,
+                css: rgb.css,
+              });
+            }
+          }
+        }
+      }
+
+      // Paint crisp non-overlapping m = 0 and m = ±1 wavelength tags along top edge of screen canvas
+      screenCtx.save();
+      screenCtx.globalCompositeOperation = 'source-over';
+      screenCtx.font = "600 13px 'JetBrains Mono', monospace";
+      screenCtx.textAlign = 'center';
+      screenCtx.textBaseline = 'middle';
+
+      screenCtx.fillStyle = lampRgb.css;
+      screenCtx.fillText('m=0', CANVAS_W / 2, 46);
+
+      firstOrderScreenTags.sort((a, b) => b.intensity - a.intensity);
+      const placedTagX = [CANVAS_W / 2];
+      for (const tag of firstOrderScreenTags) {
+        if (tag.px < 46 || tag.px > CANVAS_W - 46) continue;
+        if (placedTagX.some((prevPx) => Math.abs(prevPx - tag.px) < 48)) continue;
+        placedTagX.push(tag.px);
+        screenCtx.fillStyle = tag.rgb.css;
+        screenCtx.fillText(tag.label, tag.px, 46);
+      }
+      screenCtx.restore();
+
+      // Place clean floating order labels above on-screen orders (with stride when many orders exist)
+      const onOrderList = Array.from(onScreenOrderAnchors.values()).sort((a, b) => a.zHit - b.zHit);
+      const orderStride = maxOrderAtomic > 10 ? 3 : maxOrderAtomic > 6 ? 2 : 1;
+      const placedOnScreen = [];
+      for (const item of onOrderList) {
+        const absM = Math.abs(item.m);
+        if (orderStride > 1 && absM > 1 && absM % orderStride !== 0) continue;
+
+        let tier = 0;
+        for (const prev of placedOnScreen) {
+          if (Math.abs(prev.z - item.zHit) < 1.05 && prev.tier === tier) tier += 1;
+        }
+        if (tier > 3) continue;
+        placedOnScreen.push({ z: item.zHit, tier });
+
+        const signStr = item.m > 0 ? `+${item.m}` : `${item.m}`;
+        const label = createTextSprite(`m = ${signStr}`, {
+          fontSize: 26,
+          color: '#f8fafc',
+          bg: 'rgba(8, 13, 24, 0.86)',
+          borderColor: item.css,
+          paddingX: 11,
+          paddingY: 6,
+          scale: 0.0098,
+        });
+        label.position.set(screenX - 0.15, AXIS_Y + 2.18 + tier * 0.58, item.zHit);
+        dynamicGroup.add(label);
+      }
+
+      // Place clean floating labels for off-screen orders (when no lines of that order hit the screen)
+      const placedOffAtomic = [];
+      const offOrderList = Array.from(offScreenOrderAnchors.values()).sort(
+        (a, b) => Math.abs(a.m) - Math.abs(b.m)
+      );
+      for (const item of offOrderList) {
+        if (onScreenOrderAnchors.has(item.m)) continue;
+        const absM = Math.abs(item.m);
+        if (orderStride > 1 && absM > 2 && absM % orderStride !== 0) continue;
+
+        let tier = 0;
+        for (const prev of placedOffAtomic) {
+          if (Math.abs(prev.x - item.lx) < 1.3 && Math.abs(prev.z - item.lz) < 1.1 && prev.tier === tier) {
+            tier += 1;
+          }
+        }
+        if (tier > 2) continue;
+        placedOffAtomic.push({ x: item.lx, z: item.lz, tier });
+
+        const signStr = item.m > 0 ? `+${item.m}` : `${item.m}`;
+        const offLabel = createTextSprite(`m=${signStr} · ${Math.abs(item.thetaDeg).toFixed(1)}°`, {
+          fontSize: 24,
+          color: '#f8fafc',
+          bg: 'rgba(15, 23, 42, 0.88)',
+          borderColor: item.css,
+          paddingX: 10,
+          paddingY: 5,
+          scale: 0.0094,
+        });
+        offLabel.position.set(item.lx, AXIS_Y + 0.48 + tier * 0.52, item.lz);
+        dynamicGroup.add(offLabel);
+      }
+
+      // HUD metrics & physical summary note
+      const dominantData = lineOrderData.reduce(
+        (best, cur) => (cur.line.intensity > best.line.intensity ? cur : best),
+        lineOrderData[0]
+      );
+      const domFirst = dominantData.orders.find((o) => o.m === 1);
+      const theta1DomText = domFirst ? `${domFirst.thetaDeg.toFixed(angleDec)}°` : 'N/A';
+
+      const m1SummaryParts = lineOrderData.map(({ line, orders }) => {
+        const o1 = orders.find((o) => o.m === 1);
+        const tag = line.label === line.nm.toFixed(1) ? `${line.nm.toFixed(1)} nm` : line.label;
+        return o1 ? `${tag} ${o1.thetaDeg.toFixed(angleDec)}°` : `${tag} —`;
+      });
+
+      const minNmLine = element.lines.reduce((a, b) => (a.nm < b.nm ? a : b));
+      const maxNmLine = element.lines.reduce((a, b) => (a.nm > b.nm ? a : b));
+      let atomicInsight = `Central m=0 glows ${element.dischargeDesc}; ${totalSpectralRays} discrete spectral rays fan out across orders m = ±1 to ±${maxOrderAtomic}.`;
+      const sin2Max = (2 * maxNmLine.nm * 1e-9) / dMeters;
+      const sin3Min = (3 * minNmLine.nm * 1e-9) / dMeters;
+      if (sin2Max < 1 && sin3Min < 1 && sin2Max > sin3Min) {
+        const t2 = radToDeg(Math.asin(sin2Max)).toFixed(1);
+        const t3 = radToDeg(Math.asin(sin3Min)).toFixed(1);
+        atomicInsight = `Central m=0 glows ${element.dischargeDesc}. Overlap: m=2 ${maxNmLine.nm.toFixed(1)} nm (${t2}°) passes m=3 ${minNmLine.nm.toFixed(1)} nm (${t3}°).`;
+      }
+
+      uiRef.setHUD({
+        formulaLatex: 'd \\sin\\theta_m = m\\lambda_k',
+        formulaText: 'd sinθₘ = mλₖ',
+        badge: { text: `${element.shortName} Emission`, tone: 'info' },
+        metrics: [
+          { label: 'Grating d', value: `${dUm.toFixed(2)} µm` },
+          { label: 'Density', value: `${linesPerMm} lines/mm` },
+          { label: 'NIST Lines', value: `${lineCount}` },
+          { label: 'Max Order', value: `±${maxOrderAtomic}` },
+          { label: `θ₁ (${dominantData.line.label})`, value: theta1DomText, tone: 'accent' },
+        ],
+        note: `m=±1: ${m1SummaryParts.join(' · ')} — ${atomicInsight}`,
+      });
+
+      // Spectrometer Strip Preview (classic black-background barcode labeled with exact nm)
+      if (typeof uiRef?.setImagePreview === 'function') {
+        uiRef.setImagePreview({
+          title: `${element.shortName} Spectrometer`,
+          badge: `${lineCount} NIST lines`,
+          badgeTone: element.badgeTone,
+          caption: `${element.caption} · d = ${dUm.toFixed(2)} µm`,
+          draw: (ctx, w, h) => drawAtomicSpectrometerPreview(ctx, w, h, element, dMeters),
+        });
+      }
+
+      // Lab Graph (sin θₘ vs m): one colored line + scatter dots per emission wavelength
+      // plus complete maxima angles table listing every emission line's exact m = ±1, ±2, ±3 angles
+      if (typeof uiRef.setGraph === 'function') {
+        const axis = computeOrderAxis(maxOrderAtomic);
+        const series = [];
+        const scatter = [];
+        const atomicTableRows = [];
+
+        for (const { line, rgb, maxOrder, orders } of lineOrderData) {
+          const slope = (line.nm * 1e-9) / dMeters;
+          const lineSeries = buildLineSeries(
+            slope,
+            axis.xMax,
+            rgb.css,
+            line.intensity >= 0.7 ? 1.9 : 1.4
+          );
+          if (lineSeries) series.push(lineSeries);
+
+          for (const o of orders) {
+            if (o.m === 0) continue;
+            scatter.push({
+              x: o.m,
+              y: o.sinTheta,
+              color: rgb.css,
+              r: 2.8 + line.intensity * 1.4,
+            });
+          }
+
+          const orderMap = new Map(orders.map((o) => [o.m, o]));
+          const cellFor = (mTarget) => {
+            const found = orderMap.get(mTarget);
+            if (!found) return '—';
+            return { text: formatPmAngle(found.thetaDeg, angleDec), tone: line.tone };
+          };
+
+          atomicTableRows.push([
+            { text: line.tableLabel, tone: line.tone },
+            cellFor(1),
+            cellFor(2),
+            cellFor(3),
+            `±${maxOrder}`,
+          ]);
+        }
+
+        // Single blended discharge-lamp dot at origin (m = 0, sin θ = 0)
+        scatter.push({
+          x: 0,
+          y: 0,
+          color: lampRgb.css,
+          r: 4.5,
+        });
+
+        uiRef.setGraph({
+          title: `sin θₘ vs Order m (${element.shortName})`,
+          subtitle: `${element.name} · ${lineCount} NIST lines · d = ${dUm.toFixed(2)} µm`,
+          xMin: axis.xMin,
+          xMax: axis.xMax,
+          yMin: -1.5,
+          yMax: 1.5,
+          xTicks: axis.xTicks,
+          yTicks: 6,
+          xLabel: 'Diffraction Order m',
+          yLabel: 'sin θₘ',
+          formatX: (v) => (Math.abs(v) < 1e-6 ? '0' : `${v > 0 ? '+' : ''}${Math.round(v)}`),
+          formatY: (v) => (Math.abs(v) < 1e-6 ? '0.0' : `${v > 0 ? '+' : ''}${v.toFixed(1)}`),
+          guides: buildSinThetaGuides(),
+          series,
+          scatter,
+          table: {
+            title: `${element.shortName} Emission Maxima (m = 0 at 0.0° · ±1, ±2, ±3)`,
+            headers: ['Line (nm)', 'm = ±1', 'm = ±2', 'm = ±3', 'Max m'],
+            rows: atomicTableRows,
+          },
+        });
+      }
     } else {
+      if (typeof uiRef?.setImagePreview === 'function') {
+        uiRef.setImagePreview(null);
+      }
       // ─── White Light Dispersion Mode ─────────────────────────────
       const maxOrderWhite = Math.floor(dMeters / (WHITE_MIN_NM * 1e-9) - 1e-9);
       const visualMax = Math.min(maxOrderWhite, MAX_VISUAL_WHITE_ORDER);
@@ -1202,6 +1989,9 @@ export default {
   },
 
   dispose(scene) {
+    if (typeof uiRef?.setImagePreview === 'function') {
+      uiRef.setImagePreview(null);
+    }
     clearDynamicGroup();
     if (rootGroup) {
       scene.remove(rootGroup);

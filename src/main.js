@@ -8,6 +8,7 @@ import { THEORY_GUIDES } from './data/theoryGuides.js';
 import { THEORY_GUIDES_ZH_HANT } from './data/theoryGuidesZhHant.js';
 import { THEORY_GUIDES_ZH_HANS } from './data/theoryGuidesZhHans.js';
 import { CONCEPT_QUIZZES } from './data/conceptQuizzes.js';
+import { NUMERICAL_CHALLENGES } from './data/numericalChallenges.js';
 import { getLang, setLang, onLangChange, translateText, translateExpDesc } from './i18n/translations.js';
 
 function getActiveTheoryGuides() {
@@ -23,15 +24,21 @@ import triangularPrismExp from './experiments/triangularPrism.js';
 import opticalFibreExp from './experiments/opticalFibre.js';
 import periscopeExp from './experiments/periscope.js';
 import angledMirrorsExp from './experiments/angledMirrors.js';
+import curvedMirrorsExp from './experiments/curvedMirrors.js';
+import tirPrismsExp from './experiments/tirPrisms.js';
 import thinLensesExp from './experiments/thinLenses.js';
 import multiLensExp from './experiments/multiLens.js';
 import rainbowExp from './experiments/rainbow.js';
 import mirageExp from './experiments/mirage.js';
 import fishWaterExp from './experiments/fishWater.js';
 import eyeDefectsExp from './experiments/eyeDefects.js';
+import colourScatteringExp from './experiments/colourScattering.js';
 import polarisersExp from './experiments/polarisers.js';
+import brewsterGlareExp from './experiments/brewsterGlare.js';
 import thinFilmExp from './experiments/thinFilm.js';
+import rippleTankExp from './experiments/rippleTank.js';
 import singleSlitExp from './experiments/singleSlit.js';
+import rayleighResolutionExp from './experiments/rayleighResolution.js';
 import doubleSlitExp from './experiments/doubleSlit.js';
 import multipleSlitsExp from './experiments/multipleSlits.js';
 import diffractionGratingExp from './experiments/diffractionGrating.js';
@@ -46,6 +53,8 @@ const EXPERIMENT_GROUPS = [
       opticalFibreExp,
       periscopeExp,
       angledMirrorsExp,
+      curvedMirrorsExp,
+      tirPrismsExp,
       thinLensesExp,
       multiLensExp,
     ],
@@ -57,14 +66,18 @@ const EXPERIMENT_GROUPS = [
       mirageExp,
       fishWaterExp,
       eyeDefectsExp,
+      colourScatteringExp,
     ],
   },
   {
     label: 'Wave & Physical Optics',
     items: [
       polarisersExp,
+      brewsterGlareExp,
       thinFilmExp,
+      rippleTankExp,
       singleSlitExp,
+      rayleighResolutionExp,
       doubleSlitExp,
       multipleSlitsExp,
       diffractionGratingExp,
@@ -100,6 +113,9 @@ const rightSidebar = document.getElementById('right-sidebar');
 const toggleLeftBtn = document.getElementById('toggle-left-btn');
 const toggleRightBtn = document.getElementById('toggle-right-btn');
 const expCountBadge = document.getElementById('exp-count-badge');
+const expSearchInput = document.getElementById('exp-search-input');
+const shareLinkBtn = document.getElementById('share-link-btn');
+const themeToggleBtn = document.getElementById('theme-toggle-btn');
 
 const previewCardEl = document.getElementById('image-preview-card');
 const previewTitleEl = document.getElementById('preview-title');
@@ -109,11 +125,14 @@ const previewCaptionEl = document.getElementById('preview-caption');
 
 const graphToggleBtn = document.getElementById('graph-toggle-btn');
 const graphCloseBtn = document.getElementById('graph-close-btn');
+const graphCsvBtn = document.getElementById('graph-csv-btn');
+const graphPngBtn = document.getElementById('graph-png-btn');
 
 const theoryToggleBtn = document.getElementById('theory-toggle-btn');
 const quizToggleBtn = document.getElementById('quiz-toggle-btn');
 const subtabTheoryBtn = document.getElementById('subtab-theory');
 const subtabQuizBtn = document.getElementById('subtab-quiz');
+const subtabCalcBtn = document.getElementById('subtab-calc');
 const theoryModalEl = document.getElementById('theory-modal');
 const theoryBackdropEl = document.getElementById('theory-backdrop');
 const theoryCloseBtn = document.getElementById('theory-close-btn');
@@ -122,8 +141,10 @@ const theoryCategoryEl = document.getElementById('theory-category');
 const theoryBodyEl = document.getElementById('theory-body');
 const theoryExpSelectEl = document.getElementById('theory-exp-select');
 
-let activeModalTab = 'theory'; // 'theory' | 'quiz'
+let activeModalTab = 'theory'; // 'theory' | 'quiz' | 'calc'
+let searchQuery = '';
 const quizAnswers = new Map(); // `${expId}:${idx}` -> boolean
+const calcState = new Map(); // `${expId}:${idx}` -> { raw, checked, isCorrect, showHint, showSolution }
 
 function renderConceptQuiz(expId) {
   const questions = CONCEPT_QUIZZES[expId];
@@ -233,11 +254,199 @@ function renderConceptQuiz(expId) {
   theoryBodyEl.appendChild(list);
 }
 
+function renderCalculationPractice(expId) {
+  const items = NUMERICAL_CHALLENGES[expId];
+  const guides = getActiveTheoryGuides();
+  const guide = guides[expId] || THEORY_GUIDES[expId];
+  if (!theoryBodyEl) return;
+
+  const lang = getLang();
+  if (theoryTitleEl) {
+    theoryTitleEl.textContent = `${guide?.title || translateText(expId)} — ${translateText('Calculation Practice')}`;
+  }
+  if (theoryCategoryEl) theoryCategoryEl.textContent = guide?.category || translateText('Geometric Optics');
+  if (theoryExpSelectEl) theoryExpSelectEl.value = expId;
+
+  theoryBodyEl.innerHTML = '';
+
+  if (!Array.isArray(items) || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'sidebar-empty-msg';
+    empty.textContent = translateText('No calculation problems available yet.');
+    theoryBodyEl.appendChild(empty);
+    return;
+  }
+
+  let attempted = 0;
+  let correct = 0;
+  items.forEach((_, idx) => {
+    const st = calcState.get(`${expId}:${idx}`);
+    if (st && st.checked) {
+      attempted += 1;
+      if (st.isCorrect) correct += 1;
+    }
+  });
+
+  const bar = document.createElement('div');
+  bar.className = 'quiz-progress-bar';
+  const tip = document.createElement('span');
+  tip.textContent = translateText('Solve each numerical problem and check your answer against the simulator.');
+  const rightWrap = document.createElement('div');
+  rightWrap.style.display = 'inline-flex';
+  rightWrap.style.alignItems = 'center';
+  rightWrap.style.gap = '10px';
+  const score = document.createElement('span');
+  score.className = 'quiz-score';
+  score.textContent = `${correct} / ${items.length}`;
+  const rst = document.createElement('button');
+  rst.type = 'button';
+  rst.className = 'quiz-reset-btn';
+  rst.textContent = translateText('Reset Quiz');
+  rst.hidden = attempted === 0;
+  rst.addEventListener('click', () => {
+    items.forEach((_, idx) => calcState.delete(`${expId}:${idx}`));
+    renderCalculationPractice(expId);
+  });
+  rightWrap.append(score, rst);
+  bar.append(tip, rightWrap);
+  theoryBodyEl.appendChild(bar);
+
+  const list = document.createElement('div');
+  list.className = 'quiz-list';
+
+  items.forEach((item, idx) => {
+    const key = `${expId}:${idx}`;
+    const st = calcState.get(key) || {
+      raw: '',
+      checked: false,
+      isCorrect: false,
+      showHint: false,
+      showSolution: false,
+    };
+
+    const card = document.createElement('div');
+    card.className = `quiz-card${st.checked ? (st.isCorrect ? ' correct' : ' wrong') : ''}`;
+
+    const qRow = document.createElement('div');
+    qRow.className = 'quiz-q-row';
+    const num = document.createElement('span');
+    num.className = 'quiz-q-num';
+    num.textContent = `P${idx + 1}`;
+    const qText = document.createElement('div');
+    qText.className = 'quiz-q-text';
+    qText.textContent = item.prompt?.[lang] || item.prompt?.en || '';
+    qRow.append(num, qText);
+
+    const inputRow = document.createElement('div');
+    inputRow.className = 'calc-input-row';
+
+    const answerBox = document.createElement('div');
+    answerBox.className = 'calc-answer-box';
+    const numInput = document.createElement('input');
+    numInput.type = 'number';
+    numInput.step = 'any';
+    numInput.className = 'calc-answer-input';
+    numInput.placeholder = translateText('Enter value');
+    numInput.value = st.raw;
+    numInput.addEventListener('input', () => {
+      st.raw = numInput.value;
+      calcState.set(key, st);
+    });
+    const unitSpan = document.createElement('span');
+    unitSpan.className = 'calc-unit';
+    unitSpan.textContent = item.unit || '';
+    answerBox.append(numInput, unitSpan);
+
+    const doCheck = () => {
+      const parsed = parseFloat(numInput.value);
+      st.raw = numInput.value;
+      if (!Number.isFinite(parsed)) {
+        st.checked = true;
+        st.isCorrect = false;
+      } else {
+        st.checked = true;
+        st.isCorrect = Math.abs(parsed - item.answer) <= item.tolerance;
+      }
+      calcState.set(key, st);
+      renderCalculationPractice(expId);
+    };
+
+    numInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') doCheck();
+    });
+
+    const checkBtn = document.createElement('button');
+    checkBtn.type = 'button';
+    checkBtn.className = 'calc-check-btn';
+    checkBtn.textContent = translateText('Check Answer');
+    checkBtn.addEventListener('click', doCheck);
+
+    const hintBtn = document.createElement('button');
+    hintBtn.type = 'button';
+    hintBtn.className = 'calc-aux-btn';
+    hintBtn.textContent = translateText(st.showHint ? 'Hide Hint' : 'Show Hint');
+    hintBtn.addEventListener('click', () => {
+      st.showHint = !st.showHint;
+      calcState.set(key, st);
+      renderCalculationPractice(expId);
+    });
+
+    const solBtn = document.createElement('button');
+    solBtn.type = 'button';
+    solBtn.className = 'calc-aux-btn';
+    solBtn.textContent = translateText(st.showSolution ? 'Hide Solution' : 'Show Solution');
+    solBtn.addEventListener('click', () => {
+      st.showSolution = !st.showSolution;
+      calcState.set(key, st);
+      renderCalculationPractice(expId);
+    });
+
+    inputRow.append(answerBox, checkBtn, hintBtn, solBtn);
+    card.append(qRow, inputRow);
+
+    if (st.showHint) {
+      const hintEl = document.createElement('div');
+      hintEl.className = 'quiz-verify-hint';
+      hintEl.textContent = item.hint?.[lang] || item.hint?.en || '';
+      card.appendChild(hintEl);
+    }
+
+    if (st.checked) {
+      const fb = document.createElement('div');
+      fb.className = 'quiz-feedback';
+      const tag = document.createElement('span');
+      tag.className = `quiz-feedback-tag ${st.isCorrect ? 'ok' : 'no'}`;
+      tag.textContent = translateText(st.isCorrect ? 'Correct!' : 'Not quite.');
+      const unitTxt = item.unit ? ` ${item.unit}` : '';
+      const tolTxt = item.tolerance > 0 ? ` (±${item.tolerance})` : '';
+      const msg = st.isCorrect
+        ? `${translateText('Expected')}: ${item.answer}${unitTxt}${tolTxt}`
+        : translateText('Check your formula, units, and significant figures, or reveal the hint / worked solution.');
+      fb.append(tag, document.createTextNode(msg));
+      card.appendChild(fb);
+    }
+
+    if (st.showSolution) {
+      const solEl = document.createElement('div');
+      solEl.className = 'calc-solution-box';
+      solEl.textContent = item.solution?.[lang] || item.solution?.en || '';
+      card.appendChild(solEl);
+    }
+
+    list.appendChild(card);
+  });
+
+  theoryBodyEl.appendChild(list);
+}
+
 function renderActiveModalTab(expId) {
   if (subtabTheoryBtn) subtabTheoryBtn.classList.toggle('active', activeModalTab === 'theory');
   if (subtabQuizBtn) subtabQuizBtn.classList.toggle('active', activeModalTab === 'quiz');
+  if (subtabCalcBtn) subtabCalcBtn.classList.toggle('active', activeModalTab === 'calc');
   if (activeModalTab === 'quiz') {
     renderConceptQuiz(expId);
+  } else if (activeModalTab === 'calc') {
+    renderCalculationPractice(expId);
   } else {
     renderTheoryGuide(expId);
   }
@@ -376,7 +585,7 @@ function setTheoryOpen(open, expId = null, tab = null) {
   if (tab) activeModalTab = tab;
   theoryModalEl.hidden = !open;
   if (theoryToggleBtn) theoryToggleBtn.classList.toggle('active', open && activeModalTab === 'theory');
-  if (quizToggleBtn) quizToggleBtn.classList.toggle('active', open && activeModalTab === 'quiz');
+  if (quizToggleBtn) quizToggleBtn.classList.toggle('active', open && (activeModalTab === 'quiz' || activeModalTab === 'calc'));
   if (open) {
     renderActiveModalTab(expId || activeExp?.id || EXPERIMENTS[0].id);
   }
@@ -392,6 +601,8 @@ const labGraph = createLabGraph({
   tableWrapEl: document.getElementById('graph-table-wrap'),
   recordBtn: document.getElementById('graph-record-btn'),
   clearBtn: document.getElementById('graph-clear-btn'),
+  exportCsvBtn: graphCsvBtn,
+  exportPngBtn: graphPngBtn,
   toggleBtn: graphToggleBtn,
 });
 
@@ -543,6 +754,158 @@ scene.add(axisGuide);
 let activeExp = null;
 let activeParams = {};
 let switchToken = 0;
+
+// ─── Theme System (Dark Lab <-> Bright Classroom Projector) ──────────
+const THEME_STORAGE_KEY = 'optics-lab-theme';
+let activeTheme = 'dark';
+try {
+  const savedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
+  if (savedTheme === 'projector') activeTheme = 'projector';
+} catch {}
+
+function applySceneAtmosphere(exp) {
+  const isProjector = activeTheme === 'projector';
+  const hideBench = Boolean(exp?.hideOpticalBench);
+  benchGroup.visible = !hideBench;
+  axisGuide.visible = !hideBench;
+  floorPlane.visible = !hideBench;
+  gridHelper.visible = !hideBench;
+
+  let bgHex;
+  if (isProjector) {
+    if (!hideBench) {
+      bgHex = 0xdbe5f0;
+    } else {
+      bgHex = exp?.sceneBackground ?? 0x1b2b44;
+    }
+  } else {
+    bgHex = exp?.sceneBackground ?? (hideBench ? 0x0b1528 : 0x060a13);
+  }
+
+  scene.background = new THREE.Color(bgHex);
+  scene.fog.color.set(bgHex);
+  floorPlane.material.color.setHex(isProjector ? 0xcad6e4 : 0x050911);
+  gridHelper.material.opacity = isProjector ? 0.35 : 0.55;
+  hemiLight.intensity = isProjector ? 1.08 : 0.72;
+  axisGuideMat.color.setHex(isProjector ? 0x64748b : 0x334155);
+}
+
+function updateThemeButton() {
+  const isProjector = activeTheme === 'projector';
+  if (isProjector) {
+    document.documentElement.dataset.theme = 'projector';
+  } else {
+    delete document.documentElement.dataset.theme;
+  }
+  if (themeToggleBtn) {
+    themeToggleBtn.classList.toggle('active', isProjector);
+    const span = themeToggleBtn.querySelector('span');
+    if (span) span.textContent = translateText(isProjector ? 'Dark Lab' : 'Projector');
+  }
+}
+
+function setTheme(nextTheme, persist = true) {
+  activeTheme = nextTheme === 'projector' ? 'projector' : 'dark';
+  if (persist) {
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, activeTheme);
+    } catch {}
+  }
+  updateThemeButton();
+  applySceneAtmosphere(activeExp);
+  scheduleHashSync();
+}
+
+// ─── Shareable Classroom Deep Links (URL Hash Sync) ──────────────────
+let hashSyncTimer = 0;
+let suppressHashSync = true;
+
+function buildShareHash() {
+  if (!activeExp) return '';
+  const qp = new URLSearchParams();
+  qp.set('exp', activeExp.id);
+  if (cameraMode !== '3d') qp.set('cam', cameraMode);
+  const lang = getLang();
+  if (lang !== 'en') qp.set('lang', lang);
+  if (activeTheme !== 'dark') qp.set('theme', activeTheme);
+  const diff = {};
+  const defaults = activeExp.defaultParams || {};
+  for (const [k, v] of Object.entries(activeParams)) {
+    if (defaults[k] !== v) diff[k] = v;
+  }
+  if (Object.keys(diff).length > 0) {
+    qp.set('p', JSON.stringify(diff));
+  }
+  return qp.toString();
+}
+
+function buildShareUrl() {
+  const hash = buildShareHash();
+  const base = `${window.location.origin}${window.location.pathname}${window.location.search}`;
+  return hash ? `${base}#${hash}` : base;
+}
+
+function scheduleHashSync() {
+  if (suppressHashSync || !activeExp) return;
+  clearTimeout(hashSyncTimer);
+  hashSyncTimer = window.setTimeout(() => {
+    const hash = buildShareHash();
+    if (!hash) return;
+    try {
+      window.history.replaceState(null, '', `#${hash}`);
+    } catch {}
+  }, 220);
+}
+
+function parseHashState() {
+  const raw = window.location.hash.replace(/^#/, '');
+  if (!raw) return null;
+  try {
+    const qp = new URLSearchParams(raw);
+    const exp = qp.get('exp');
+    const cam = qp.get('cam');
+    const lang = qp.get('lang');
+    const theme = qp.get('theme');
+    let params = null;
+    const pRaw = qp.get('p');
+    if (pRaw) {
+      const parsed = JSON.parse(pRaw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        params = parsed;
+      }
+    }
+    return { exp, cam, lang, theme, params };
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeParamsForExp(exp, rawParams) {
+  const clean = { ...(exp.defaultParams || {}) };
+  if (!rawParams || typeof rawParams !== 'object') return clean;
+  const ctrlMap = new Map((exp.controls || []).map((c) => [c.key, c]));
+  for (const [k, val] of Object.entries(rawParams)) {
+    if (!(k in clean)) continue;
+    const defVal = clean[k];
+    const ctrl = ctrlMap.get(k);
+    if (typeof defVal === 'boolean') {
+      clean[k] = Boolean(val);
+    } else if (typeof defVal === 'number') {
+      const n = Number(val);
+      if (Number.isFinite(n)) {
+        clean[k] = ctrl && Number.isFinite(ctrl.min) && Number.isFinite(ctrl.max)
+          ? Math.max(ctrl.min, Math.min(ctrl.max, n))
+          : n;
+      }
+    } else if (typeof defVal === 'string') {
+      const s = String(val);
+      if (!ctrl || !Array.isArray(ctrl.options) || ctrl.options.some((o) => String(o.value) === s)) {
+        clean[k] = s;
+      }
+    }
+  }
+  return clean;
+}
 
 // ─── HUD Rendering ───────────────────────────────────────────────────
 function setHUD({ formulaLatex = '', formulaText = '', metrics = [], badge = null, note = '' }) {
@@ -761,13 +1124,139 @@ function stepCameraTransition(now) {
   }
 }
 
-// Cancel automated lerp if user manually grabs orbit
-renderer.domElement.addEventListener('pointerdown', () => {
-  if (camTransition.active) {
-    camTransition.active = false;
-    configureControlsForMode(cameraMode);
+// Cancel automated lerp if user manually grabs orbit & handle Direct 3D Raycast Drag Handles
+const dragRaycaster = new THREE.Raycaster();
+const dragNdc = new THREE.Vector2();
+const dragIntersectPt = new THREE.Vector3();
+const dragCamDir = new THREE.Vector3();
+const dragWorldTarget = new THREE.Vector3();
+let activeDrag = null; // { handle, plane, offset }
+
+function setPointerNdc(e) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  dragNdc.x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+  dragNdc.y = -((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+}
+
+function findDragHandleHit(e) {
+  if (!activeExp || typeof activeExp.getDragHandles !== 'function' || typeof activeExp.onDrag !== 'function') {
+    return null;
   }
+  const handles = activeExp.getDragHandles();
+  if (!Array.isArray(handles) || handles.length === 0) return null;
+
+  const validHandles = handles.filter((h) => {
+    const obj = h?.object || h?.mesh;
+    return obj && obj.visible;
+  });
+  if (validHandles.length === 0) return null;
+
+  setPointerNdc(e);
+  dragRaycaster.setFromCamera(dragNdc, activeCamera);
+
+  const targets = validHandles.map((h) => h.object || h.mesh);
+  const hits = dragRaycaster.intersectObjects(targets, true);
+  if (hits.length === 0) return null;
+
+  const hitObj = hits[0].object;
+  for (const h of validHandles) {
+    const rootObj = h.object || h.mesh;
+    let cur = hitObj;
+    while (cur) {
+      if (cur === rootObj) {
+        return { handle: h, hitPoint: hits[0].point.clone() };
+      }
+      cur = cur.parent;
+    }
+  }
+  return null;
+}
+
+function buildDragPlane(handle, anchor) {
+  activeCamera.getWorldDirection(dragCamDir);
+  const normal = new THREE.Vector3();
+  if (handle.plane === 'xz') {
+    if (Math.abs(dragCamDir.y) >= 0.16) {
+      normal.set(0, 1, 0);
+    } else if (handle.axis === 'z') {
+      normal.set(1, 0, 0);
+    } else {
+      normal.set(0, 0, 1);
+    }
+  } else {
+    // default 'xy'
+    if (Math.abs(dragCamDir.z) >= 0.16) {
+      normal.set(0, 0, 1);
+    } else {
+      normal.set(0, 1, 0);
+    }
+  }
+  return new THREE.Plane().setFromNormalAndCoplanarPoint(normal, anchor);
+}
+
+renderer.domElement.addEventListener(
+  'pointerdown',
+  (e) => {
+    if (camTransition.active) {
+      camTransition.active = false;
+      configureControlsForMode(cameraMode);
+    }
+    if (e.button !== 0) return;
+
+    const hit = findDragHandleHit(e);
+    if (!hit) return;
+
+    const handleObj = hit.handle.object || hit.handle.mesh;
+    const anchor = new THREE.Vector3();
+    handleObj.getWorldPosition(anchor);
+    const plane = buildDragPlane(hit.handle, anchor);
+
+    const startPlaneHit = new THREE.Vector3();
+    const ok = dragRaycaster.ray.intersectPlane(plane, startPlaneHit);
+    const offset = ok ? anchor.clone().sub(startPlaneHit) : new THREE.Vector3();
+
+    activeDrag = { handle: hit.handle, plane, offset, pointerId: e.pointerId };
+    controls.enabled = false;
+    renderer.domElement.style.cursor = 'grabbing';
+    try {
+      renderer.domElement.setPointerCapture(e.pointerId);
+    } catch {}
+    e.stopImmediatePropagation();
+    e.preventDefault();
+  },
+  { capture: true }
+);
+
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (activeDrag) {
+    setPointerNdc(e);
+    dragRaycaster.setFromCamera(dragNdc, activeCamera);
+    if (dragRaycaster.ray.intersectPlane(activeDrag.plane, dragIntersectPt)) {
+      dragWorldTarget.copy(dragIntersectPt).add(activeDrag.offset);
+      activeExp?.onDrag?.(activeDrag.handle.id, dragWorldTarget);
+    }
+    return;
+  }
+  if (e.buttons !== 0) return;
+  const hover = findDragHandleHit(e);
+  renderer.domElement.style.cursor = hover ? (hover.handle.cursor || 'grab') : '';
 });
+
+function endActiveDrag(e) {
+  if (!activeDrag) return;
+  try {
+    if (e && activeDrag.pointerId != null) {
+      renderer.domElement.releasePointerCapture(activeDrag.pointerId);
+    }
+  } catch {}
+  activeDrag = null;
+  controls.enabled = true;
+  renderer.domElement.style.cursor = '';
+  scheduleHashSync();
+}
+
+renderer.domElement.addEventListener('pointerup', endActiveDrag);
+renderer.domElement.addEventListener('pointercancel', endActiveDrag);
 
 // ─── Declarative Right Sidebar Control Builder ───────────────────────
 const controlRefs = new Map();
@@ -878,6 +1367,7 @@ function buildControls(exp) {
         activeParams[ctrl.key] = val;
         syncControlsVisibility();
         if (activeExp) activeExp.update({ ...activeParams });
+        scheduleHashSync();
       };
 
       input.addEventListener('input', () => {
@@ -885,6 +1375,7 @@ function buildControls(exp) {
         numInput.value = Number(input.value).toFixed(decimals);
         syncControlsVisibility();
         if (activeExp) activeExp.update({ ...activeParams });
+        scheduleHashSync();
       });
 
       numInput.addEventListener('input', () => applyNumericValue(numInput.value, false));
@@ -926,6 +1417,7 @@ function buildControls(exp) {
           activeParams[ctrl.key] = opt.value;
           syncControlsVisibility();
           if (activeExp) activeExp.update({ ...activeParams });
+          scheduleHashSync();
         });
         seg.appendChild(btn);
         buttons.push(btn);
@@ -973,6 +1465,7 @@ function buildControls(exp) {
         activeParams[ctrl.key] = input.checked;
         syncControlsVisibility();
         if (activeExp) activeExp.update({ ...activeParams });
+        scheduleHashSync();
       });
 
       row.append(textWrap, sw);
@@ -989,13 +1482,37 @@ function buildControls(exp) {
 // ─── Left Sidebar Experiment Switcher ────────────────────────────────
 function buildTabs() {
   tabsEl.innerHTML = '';
+  const q = searchQuery.trim().toLowerCase();
+  let matchedCount = 0;
+
   for (const group of EXPERIMENT_GROUPS) {
+    const groupTrans = translateText(group.label).toLowerCase();
+    const groupEn = group.label.toLowerCase();
+    const visibleItems = q
+      ? group.items.filter((exp) => {
+          const fields = [
+            exp.id,
+            exp.title || '',
+            exp.shortTitle || '',
+            translateText(exp.title || ''),
+            translateText(exp.shortTitle || exp.title || ''),
+            exp.formulaPreview || '',
+            groupEn,
+            groupTrans,
+          ];
+          return fields.some((f) => String(f).toLowerCase().includes(q));
+        })
+      : group.items;
+
+    if (visibleItems.length === 0) continue;
+
     const header = document.createElement('div');
     header.className = 'exp-group-label';
     header.textContent = translateText(group.label);
     tabsEl.appendChild(header);
 
-    for (const exp of group.items) {
+    for (const exp of visibleItems) {
+      matchedCount += 1;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'exp-tab';
@@ -1023,6 +1540,17 @@ function buildTabs() {
       });
       tabsEl.appendChild(btn);
     }
+  }
+
+  if (matchedCount === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'sidebar-empty-msg';
+    empty.textContent = translateText('No experiments match');
+    tabsEl.appendChild(empty);
+  }
+
+  if (expCountBadge) {
+    expCountBadge.textContent = q ? `${matchedCount}/${EXPERIMENTS.length}` : String(EXPERIMENTS.length);
   }
 }
 
@@ -1061,15 +1589,11 @@ async function switchExperiment(id, instantCamera = false, options = {}) {
   }
 
   activeExp = next;
-  activeParams = preservedParams || { ...next.defaultParams };
-  // Allow outdoor/atmospheric scenes (like Rainbow) to hide the optical bench rail & lab floor
-  const hideBench = Boolean(next.hideOpticalBench);
-  benchGroup.visible = !hideBench;
-  axisGuide.visible = !hideBench;
-  floorPlane.visible = !hideBench;
-  gridHelper.visible = !hideBench;
-  scene.background = new THREE.Color(hideBench ? 0x0d1b36 : 0x060a13);
-  scene.fog.color.set(hideBench ? 0x0d1b36 : 0x060a13);
+  activeParams = options.initialParams
+    ? sanitizeParamsForExp(next, options.initialParams)
+    : preservedParams || { ...next.defaultParams };
+  // Apply dark/projector atmosphere and bench visibility for this experiment
+  applySceneAtmosphere(next);
 
   highlightActiveTab(next.id);
   buildControls(next);
@@ -1086,6 +1610,7 @@ async function switchExperiment(id, instantCamera = false, options = {}) {
       Object.assign(activeParams, partial);
       syncControlsVisibility();
       if (activeExp === next) next.update({ ...activeParams });
+      scheduleHashSync();
     },
   };
 
@@ -1097,7 +1622,8 @@ async function switchExperiment(id, instantCamera = false, options = {}) {
       return;
     }
     next.update({ ...activeParams });
-    if (!keepCamera) transitionCamera(cameraMode, instantCamera);
+    if (!keepCamera) transitionCamera(options.cameraMode || cameraMode, instantCamera);
+    scheduleHashSync();
   } catch (err) {
     console.error(`Failed to initialize experiment "${next.id}":`, err);
     errorBannerEl.hidden = false;
@@ -1115,13 +1641,80 @@ resetBtn.addEventListener('click', () => {
   activeParams = { ...activeExp.defaultParams };
   syncControlsVisibility();
   activeExp.update({ ...activeParams });
+  scheduleHashSync();
 });
 
-cam3dBtn.addEventListener('click', () => transitionCamera('3d'));
-cam2dBtn.addEventListener('click', () => transitionCamera('2d'));
-quick3dBtn.addEventListener('click', () => transitionCamera('3d'));
-quick2dBtn.addEventListener('click', () => transitionCamera('2d'));
+cam3dBtn.addEventListener('click', () => {
+  transitionCamera('3d');
+  scheduleHashSync();
+});
+cam2dBtn.addEventListener('click', () => {
+  transitionCamera('2d');
+  scheduleHashSync();
+});
+quick3dBtn.addEventListener('click', () => {
+  transitionCamera('3d');
+  scheduleHashSync();
+});
+quick2dBtn.addEventListener('click', () => {
+  transitionCamera('2d');
+  scheduleHashSync();
+});
 quickRecenterBtn.addEventListener('click', () => transitionCamera(cameraMode));
+
+if (expSearchInput) {
+  expSearchInput.addEventListener('input', () => {
+    searchQuery = expSearchInput.value || '';
+    buildTabs();
+    if (activeExp) highlightActiveTab(activeExp.id);
+  });
+}
+
+if (themeToggleBtn) {
+  themeToggleBtn.addEventListener('click', () => {
+    setTheme(activeTheme === 'projector' ? 'dark' : 'projector');
+  });
+}
+
+let shareResetTimer = 0;
+if (shareLinkBtn) {
+  shareLinkBtn.addEventListener('click', async () => {
+    const url = buildShareUrl();
+    try {
+      window.history.replaceState(null, '', `#${buildShareHash()}`);
+    } catch {}
+
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(url);
+        copied = true;
+      }
+    } catch {}
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        copied = true;
+      } catch {}
+    }
+
+    const span = shareLinkBtn.querySelector('span');
+    shareLinkBtn.classList.add('active');
+    if (span) span.textContent = translateText(copied ? 'Copied!' : 'Link Updated');
+    clearTimeout(shareResetTimer);
+    shareResetTimer = window.setTimeout(() => {
+      shareLinkBtn.classList.remove('active');
+      if (span) span.textContent = translateText('Share Link');
+    }, 1800);
+  });
+}
 
 toggleLeftBtn.addEventListener('click', () => {
   leftSidebar.classList.toggle('open');
@@ -1162,6 +1755,14 @@ if (subtabQuizBtn) {
     renderActiveModalTab(theoryExpSelectEl?.value || activeExp?.id || EXPERIMENTS[0].id);
   });
 }
+if (subtabCalcBtn) {
+  subtabCalcBtn.addEventListener('click', () => {
+    activeModalTab = 'calc';
+    if (theoryToggleBtn) theoryToggleBtn.classList.remove('active');
+    if (quizToggleBtn) quizToggleBtn.classList.add('active');
+    renderActiveModalTab(theoryExpSelectEl?.value || activeExp?.id || EXPERIMENTS[0].id);
+  });
+}
 if (theoryCloseBtn) theoryCloseBtn.addEventListener('click', () => setTheoryOpen(false));
 if (theoryBackdropEl) theoryBackdropEl.addEventListener('click', () => setTheoryOpen(false));
 if (theoryExpSelectEl) theoryExpSelectEl.addEventListener('change', () => renderActiveModalTab(theoryExpSelectEl.value));
@@ -1174,6 +1775,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.key === 'v' || e.key === 'V') {
     transitionCamera(cameraMode === '3d' ? '2d' : '3d');
+    scheduleHashSync();
   } else if (e.key === 'r' || e.key === 'R') {
     transitionCamera(cameraMode);
   } else if (e.key === 'g' || e.key === 'G') {
@@ -1182,6 +1784,8 @@ window.addEventListener('keydown', (e) => {
     setTheoryOpen(theoryModalEl.hidden || activeModalTab !== 'theory', activeExp?.id, 'theory');
   } else if (e.key === 'q' || e.key === 'Q') {
     setTheoryOpen(theoryModalEl.hidden || activeModalTab !== 'quiz', activeExp?.id, 'quiz');
+  } else if (e.key === 'c' || e.key === 'C') {
+    setTheoryOpen(theoryModalEl.hidden || activeModalTab !== 'calc', activeExp?.id, 'calc');
   }
 });
 
@@ -1239,9 +1843,19 @@ function applyStaticTranslations() {
   if (quizSpan) quizSpan.textContent = translateText('T/F Quiz');
   if (subtabTheoryBtn) subtabTheoryBtn.textContent = translateText('Theory & Walkthrough');
   if (subtabQuizBtn) subtabQuizBtn.textContent = translateText('Concept Check (T/F)');
+  if (subtabCalcBtn) subtabCalcBtn.textContent = translateText('Calculation Practice');
 
   const graphSpan = graphToggleBtn?.querySelector('span');
   if (graphSpan) graphSpan.textContent = translateText('Lab Graph');
+  const shareSpan = shareLinkBtn?.querySelector('span');
+  if (shareSpan && !shareLinkBtn.classList.contains('active')) {
+    shareSpan.textContent = translateText('Share Link');
+  }
+  updateThemeButton();
+
+  if (expSearchInput) {
+    expSearchInput.placeholder = translateText('Search experiments…');
+  }
 
   const benchChip = document.getElementById('bench-chip-text');
   if (benchChip) benchChip.textContent = translateText('Bench: -10 to +10 cm');
@@ -1268,6 +1882,8 @@ function applyStaticTranslations() {
   if (recBtn) recBtn.textContent = translateText('+ Point');
   const clrBtn = document.getElementById('graph-clear-btn');
   if (clrBtn) clrBtn.textContent = translateText('Clear');
+  if (graphCsvBtn) graphCsvBtn.textContent = translateText('CSV');
+  if (graphPngBtn) graphPngBtn.textContent = translateText('PNG');
 
   const loadingSpan = loadingEl?.querySelector('span');
   if (loadingSpan) loadingSpan.textContent = translateText('Loading optical bench…');
@@ -1306,10 +1922,20 @@ onLangChange(() => {
   if (theoryModalEl && !theoryModalEl.hidden) {
     renderActiveModalTab(theoryExpSelectEl?.value || activeExp?.id || EXPERIMENTS[0].id);
   }
+  scheduleHashSync();
 });
 
 // ─── Boot ────────────────────────────────────────────────────────────
 async function boot() {
+  const hashInit = parseHashState();
+  if (hashInit?.theme === 'projector' || hashInit?.theme === 'dark') {
+    activeTheme = hashInit.theme;
+  }
+  if (hashInit?.lang && (hashInit.lang === 'en' || hashInit.lang === 'zh-Hant' || hashInit.lang === 'zh-Hans')) {
+    setLang(hashInit.lang);
+  }
+
+  updateThemeButton();
   applyStaticTranslations();
   try {
     const bench = await loadAsset('opticalBench');
@@ -1317,17 +1943,34 @@ async function boot() {
   } catch (err) {
     console.warn('Bench load fallback issue:', err);
   }
-  await switchExperiment(EXPERIMENTS[0].id, true);
+
+  const startExpId =
+    hashInit?.exp && EXPERIMENTS.some((e) => e.id === hashInit.exp)
+      ? hashInit.exp
+      : EXPERIMENTS[0].id;
+  const startCam = hashInit?.cam === '2d' ? '2d' : '3d';
+
+  await switchExperiment(startExpId, true, {
+    initialParams: hashInit?.params || null,
+    cameraMode: startCam,
+  });
+  suppressHashSync = false;
+
   // Expose lightweight debug hook for automated inspection if needed
   window.__opticsLab = {
     switchExperiment,
     setCameraMode: (m, instant = false) => transitionCamera(m, instant),
     setGraphOpen: (open) => labGraph.setOpen(open),
+    setModalTab: (tab, open = true) => setTheoryOpen(open, activeExp?.id, tab),
+    setTheme,
+    getTheme: () => activeTheme,
+    buildShareUrl,
     setLang,
     getLang,
     getState: () => ({
       activeId: activeExp?.id,
       lang: getLang(),
+      theme: activeTheme,
       cameraMode,
       graphOpen: labGraph.isOpen(),
       params: { ...activeParams },

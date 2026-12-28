@@ -15,12 +15,20 @@ import {
 
 const BLOCK_HEIGHT = 1.85;
 const BLOCK_WIDTH = 6.2;
+const MAX_MULTI_HALF_W = 5.15;
 const INCIDENT_LEN = 5.2;
 const EMERGENT_LEN = 5.2;
 const REFLECT_LEN = 4.6;
+const GHOST_EMERGENT_LEN_2 = 4.3;
+const GHOST_EMERGENT_LEN_3 = 3.5;
+const GHOST_REFLECT_LEN_2 = 3.9;
+const GHOST_REFLECT_LEN_3 = 3.2;
 const ARC_SEGMENTS = 32;
 const WHITE_RAY_COUNT = 21;
 const WHITE_DISPERSION_STRENGTH = 1.35;
+const MAX_WAVEFRONT_BARS = 140;
+const WAVE_MARCH_FREQ = 0.9;
+const WAVE_BAR_HALF_SPAN = 0.45;
 
 // Module-scoped scene references for clean update & dispose
 let root = null;
@@ -36,6 +44,30 @@ let entryReflectRay = null;
 let internalRay = null;
 let exitReflectRay = null;
 let emergentRay = null;
+
+// Multiple internal reflection ghosts (B1→B2→T2, B3→B4→T3, R2, R3)
+let multiReflGroup = null;
+let multiB2Ray = null;
+let multiT2Ray = null;
+let multiR2Ray = null;
+let multiB3Ray = null;
+let multiB4Ray = null;
+let multiT3Ray = null;
+let multiR3Ray = null;
+let multiDotE1 = null;
+let multiDotX2 = null;
+let multiDotE2 = null;
+let multiDotX3 = null;
+let t1Label = null;
+let t2Label = null;
+let t3Label = null;
+let r2Label = null;
+let r3Label = null;
+
+// Animated wavefront crest bars (InstancedMesh)
+let wavefrontMesh = null;
+let wavefrontMat = null;
+let lastElapsed = 0;
 
 // White-light dispersion ray pool (21 additive spectral samples)
 let whiteGroup = null;
@@ -90,6 +122,48 @@ const _perp = new THREE.Vector3();
 const _wStart = new THREE.Vector3();
 const _wEnd = new THREE.Vector3();
 const _wReflPerp = new THREE.Vector3();
+const _mEnd = new THREE.Vector3();
+const _mLabelPos = new THREE.Vector3();
+const _wfMatrix = new THREE.Matrix4();
+const _wfPos = new THREE.Vector3();
+const _wfQuat = new THREE.Quaternion();
+const _wfScale = new THREE.Vector3();
+const _yAxis = new THREE.Vector3(0, 1, 0);
+const _wfColor = new THREE.Color();
+const _whiteColor = new THREE.Color(0xffffff);
+const _clipRes = { lo: 0, hi: 0 };
+const _wfCountRef = { count: 0 };
+
+// Cached ray geometry for lightweight per-frame wavefront marching in tick(elapsed)
+const waveState = {
+  active: false,
+  axisY: BENCH_CONSTANTS.OPTICAL_AXIS_Y,
+  halfD: 1.4,
+  halfW: BLOCK_WIDTH / 2,
+  lambda1: 0.72,
+  lambda2: 0.47,
+  halfSpanIn: WAVE_BAR_HALF_SPAN,
+  halfSpanInt: WAVE_BAR_HALF_SPAN,
+  incStart: new THREE.Vector3(),
+  incDir: new THREE.Vector3(1, 0, 0),
+  incLen: INCIDENT_LEN,
+  entry: new THREE.Vector3(),
+  hasInternal: false,
+  refrDir: new THREE.Vector3(1, 0, 0),
+  intLen: 0,
+  exitPt: new THREE.Vector3(),
+  exitNormal: new THREE.Vector3(-1, 0, 0),
+  hitRear: true,
+  hasEmergent: false,
+  emergDir: new THREE.Vector3(1, 0, 0),
+  emergLen: EMERGENT_LEN,
+  hasEntryTir: false,
+  entryReflDir: new THREE.Vector3(-1, 0, 0),
+  entryReflLen: REFLECT_LEN,
+  hasExitTir: false,
+  exitReflDir: new THREE.Vector3(-1, 0, 0),
+  exitReflLen: 0,
+};
 
 /**
  * Create an additive spectral ray (core + soft halo, depthWrite off) so overlapping
@@ -422,6 +496,241 @@ function buildMediumCue(axisY) {
   return group;
 }
 
+/**
+ * Perceptual Fresnel-scaled opacity for multiple internal reflection ghosts.
+ * Preserves progressive falloff across reflection orders while clamping to >= 0.24
+ * so students can clearly follow B₁→B₂→T₂, B₃→B₄→T₃, and reflected ghosts R₂, R₃.
+ */
+function ghostOpacity(fresnelIntensity, order) {
+  const scaled = Math.pow(Math.max(0, fresnelIntensity), 0.22);
+  const orderCeiling = Math.max(0.32, 0.72 - (order - 1) * 0.11);
+  const orderFloor = Math.max(0.24, 0.36 - (order - 1) * 0.04);
+  return Math.max(0.24, Math.min(orderCeiling, orderFloor + (orderCeiling - orderFloor) * scaled));
+}
+
+function hideMultipleReflections() {
+  if (multiReflGroup) multiReflGroup.visible = false;
+  if (multiB2Ray) multiB2Ray.visible = false;
+  if (multiT2Ray) multiT2Ray.visible = false;
+  if (multiR2Ray) multiR2Ray.visible = false;
+  if (multiB3Ray) multiB3Ray.visible = false;
+  if (multiB4Ray) multiB4Ray.visible = false;
+  if (multiT3Ray) multiT3Ray.visible = false;
+  if (multiR3Ray) multiR3Ray.visible = false;
+  if (multiDotE1) multiDotE1.visible = false;
+  if (multiDotX2) multiDotX2.visible = false;
+  if (multiDotE2) multiDotE2.visible = false;
+  if (multiDotX3) multiDotX3.visible = false;
+  if (t1Label) t1Label.visible = false;
+  if (t2Label) t2Label.visible = false;
+  if (t3Label) t3Label.visible = false;
+  if (r2Label) r2Label.visible = false;
+  if (r3Label) r3Label.visible = false;
+}
+
+/**
+ * Clip `_clipRes` ([lo, hi]) against `originVal + q * dirVal ∈ [minBound, maxBound]`.
+ */
+function clipWavefrontInterval(originVal, dirVal, minBound, maxBound) {
+  if (Math.abs(dirVal) < 1e-6) {
+    if (originVal < minBound - 1e-5 || originVal > maxBound + 1e-5) return false;
+    return _clipRes.hi - _clipRes.lo >= 0.045;
+  }
+  if (dirVal > 0) {
+    if (Number.isFinite(minBound)) {
+      _clipRes.lo = Math.max(_clipRes.lo, (minBound - originVal) / dirVal);
+    }
+    if (Number.isFinite(maxBound)) {
+      _clipRes.hi = Math.min(_clipRes.hi, (maxBound - originVal) / dirVal);
+    }
+  } else {
+    if (Number.isFinite(maxBound)) {
+      _clipRes.lo = Math.max(_clipRes.lo, (maxBound - originVal) / dirVal);
+    }
+    if (Number.isFinite(minBound)) {
+      _clipRes.hi = Math.min(_clipRes.hi, (minBound - originVal) / dirVal);
+    }
+  }
+  return _clipRes.hi - _clipRes.lo >= 0.045;
+}
+
+/**
+ * Populate InstancedMesh matrices for perpendicular wavefront crest bars along one ray segment.
+ */
+function emitSegmentWavefronts(
+  startPt,
+  dir,
+  segLen,
+  spacing,
+  phaseRefDist,
+  phaseFrac,
+  halfSpan,
+  sMin,
+  sMax,
+  xMin,
+  xMax,
+  zMin,
+  zMax,
+  axisY
+) {
+  if (segLen < 1e-3 || spacing < 0.08) return;
+  const px = -dir.z;
+  const pz = dir.x;
+  const yaw = Math.atan2(-dir.z, dir.x);
+  _wfQuat.setFromAxisAngle(_yAxis, yaw);
+
+  const kMin = Math.ceil((sMin - phaseRefDist) / spacing - phaseFrac);
+  const kMax = Math.floor((sMax - phaseRefDist) / spacing - phaseFrac);
+
+  for (let k = kMin; k <= kMax; k += 1) {
+    if (_wfCountRef.count >= MAX_WAVEFRONT_BARS) break;
+    const s = phaseRefDist + (k + phaseFrac) * spacing;
+    if (s < sMin - 1e-4 || s > sMax + 1e-4) continue;
+
+    const ox = startPt.x + dir.x * s;
+    const oz = startPt.z + dir.z * s;
+
+    _clipRes.lo = -halfSpan;
+    _clipRes.hi = halfSpan;
+    if (!clipWavefrontInterval(ox, px, xMin, xMax)) continue;
+    if (!clipWavefrontInterval(oz, pz, zMin, zMax)) continue;
+
+    const barLen = _clipRes.hi - _clipRes.lo;
+    const qMid = 0.5 * (_clipRes.lo + _clipRes.hi);
+    _wfPos.set(ox + px * qMid, axisY + 0.024, oz + pz * qMid);
+    _wfScale.set(1, 1, barLen);
+    _wfMatrix.compose(_wfPos, _wfQuat, _wfScale);
+    wavefrontMesh.setMatrixAt(_wfCountRef.count, _wfMatrix);
+    _wfCountRef.count += 1;
+  }
+}
+
+/**
+ * Recompute all animated wavefront crest bar transforms at time `elapsed` with exact
+ * phase continuity across both the entry face (λ₁ → λ₂) and exit face (λ₂ → λ₁).
+ */
+function updateWavefrontBars(elapsed) {
+  if (!wavefrontMesh || !waveState.active) return;
+
+  _wfCountRef.count = 0;
+  const { axisY, halfD, halfW, lambda1, lambda2, halfSpanIn, halfSpanInt } = waveState;
+  const phi0 = elapsed * WAVE_MARCH_FREQ;
+  const frac1 = ((phi0 % 1) + 1) % 1;
+
+  // 1. Incoming ray crests (spacing λ_vis, clipped outside x <= -halfD)
+  emitSegmentWavefronts(
+    waveState.incStart,
+    waveState.incDir,
+    waveState.incLen,
+    lambda1,
+    waveState.incLen,
+    frac1,
+    halfSpanIn,
+    0.08,
+    waveState.incLen + halfSpanIn,
+    -Infinity,
+    -halfD - 0.002,
+    -Infinity,
+    Infinity,
+    axisY
+  );
+
+  // 2. Entry TIR reflected crests (spacing λ_vis)
+  if (waveState.hasEntryTir) {
+    emitSegmentWavefronts(
+      waveState.entry,
+      waveState.entryReflDir,
+      waveState.entryReflLen,
+      lambda1,
+      0,
+      frac1,
+      halfSpanIn * 0.88,
+      0.06,
+      waveState.entryReflLen - 0.06,
+      -Infinity,
+      -halfD - 0.002,
+      -Infinity,
+      Infinity,
+      axisY
+    );
+  }
+
+  // 3. Internal refracted ray crests (compressed to λ₂ = λ_vis * n₁ / n₂ inside block)
+  if (waveState.hasInternal) {
+    emitSegmentWavefronts(
+      waveState.entry,
+      waveState.refrDir,
+      waveState.intLen,
+      lambda2,
+      0,
+      frac1,
+      halfSpanInt,
+      -halfSpanInt,
+      waveState.intLen + halfSpanInt,
+      -halfD + 0.002,
+      halfD - 0.002,
+      -halfW + 0.002,
+      halfW - 0.002,
+      axisY
+    );
+
+    const frac2 = (((phi0 - waveState.intLen / Math.max(0.08, lambda2)) % 1) + 1) % 1;
+
+    // 4. Emergent ray crests (expanding back to λ_vis outside exit face)
+    if (waveState.hasEmergent) {
+      let emXMin = -Infinity;
+      let emXMax = Infinity;
+      let emZMin = -Infinity;
+      let emZMax = Infinity;
+      if (waveState.hitRear) {
+        emXMin = halfD + 0.002;
+      } else if (waveState.exitNormal.z < -0.5) {
+        emZMin = halfW + 0.002;
+      } else if (waveState.exitNormal.z > 0.5) {
+        emZMax = -halfW - 0.002;
+      }
+
+      emitSegmentWavefronts(
+        waveState.exitPt,
+        waveState.emergDir,
+        waveState.emergLen,
+        lambda1,
+        0,
+        frac2,
+        halfSpanIn,
+        -halfSpanIn,
+        waveState.emergLen - 0.08,
+        emXMin,
+        emXMax,
+        emZMin,
+        emZMax,
+        axisY
+      );
+    } else if (waveState.hasExitTir) {
+      // Side-wall TIR internal reflection crests (spacing λ₂)
+      emitSegmentWavefronts(
+        waveState.exitPt,
+        waveState.exitReflDir,
+        waveState.exitReflLen,
+        lambda2,
+        0,
+        frac2,
+        halfSpanInt * 0.85,
+        0.06,
+        waveState.exitReflLen - 0.05,
+        -halfD + 0.002,
+        halfD - 0.002,
+        -halfW + 0.002,
+        halfW - 0.002,
+        axisY
+      );
+    }
+  }
+
+  wavefrontMesh.count = _wfCountRef.count;
+  wavefrontMesh.instanceMatrix.needsUpdate = true;
+}
+
 const glassBlockExperiment = {
   id: 'glassBlock',
   title: 'Rectangular Glass Block',
@@ -448,6 +757,8 @@ const glassBlockExperiment = {
     n1: 1.0,
     thickness: 2.8,
     wavelength: 532,
+    showMultipleReflections: false,
+    showWavefronts: false,
   },
   controls: [
     {
@@ -510,6 +821,19 @@ const glassBlockExperiment = {
       decimals: 0,
       isWavelength: true,
       enabledWhen: (p) => p.sourceMode === 'mono',
+    },
+    {
+      type: 'toggle',
+      key: 'showMultipleReflections',
+      label: 'Show Multiple Internal Reflections',
+      hint: 'Trace internal zig-zag ghosts (B₁→B₂→T₂, B₃→B₄→T₃) & reflected ghosts (R₂, R₃)',
+      enabledWhen: (p) => p.sourceMode === 'mono',
+    },
+    {
+      type: 'toggle',
+      key: 'showWavefronts',
+      label: 'Show Wavefront Crests (λ/n)',
+      hint: 'Animated wavefront crests compressing to λ₂ = λ₁·(n₁/n₂) inside the glass',
     },
   ],
 
@@ -617,6 +941,69 @@ const glassBlockExperiment = {
     theta2Arc = createSolidLine(ARC_SEGMENTS, 0x34d399, 0.9);
     tirReflectArc = createSolidLine(ARC_SEGMENTS, 0xfb7185, 0.9);
     root.add(theta1Arc, theta2Arc, tirReflectArc);
+
+    // Multiple internal reflections pool (B₂, T₂, R₂, B₃, B₄, T₃, R₃ + bounce markers)
+    multiReflGroup = new THREE.Group();
+    multiReflGroup.name = 'multipleInternalReflections';
+    multiReflGroup.visible = false;
+    multiB2Ray = createLaserRay(initColor, 0.024, 0.064);
+    multiT2Ray = createLaserRay(initColor, 0.026, 0.07);
+    multiR2Ray = createLaserRay(initColor, 0.024, 0.064);
+    multiB3Ray = createLaserRay(initColor, 0.021, 0.056);
+    multiB4Ray = createLaserRay(initColor, 0.02, 0.052);
+    multiT3Ray = createLaserRay(initColor, 0.022, 0.06);
+    multiR3Ray = createLaserRay(initColor, 0.021, 0.056);
+
+    const makeBounceDot = () => {
+      const dot = new THREE.Mesh(
+        new THREE.SphereGeometry(0.052, 12, 12),
+        new THREE.MeshBasicMaterial({
+          color: initColor,
+          transparent: true,
+          opacity: 0.72,
+          toneMapped: false,
+        })
+      );
+      dot.renderOrder = 15;
+      dot.visible = false;
+      return dot;
+    };
+    multiDotE1 = makeBounceDot();
+    multiDotX2 = makeBounceDot();
+    multiDotE2 = makeBounceDot();
+    multiDotX3 = makeBounceDot();
+
+    multiReflGroup.add(
+      multiB2Ray,
+      multiT2Ray,
+      multiR2Ray,
+      multiB3Ray,
+      multiB4Ray,
+      multiT3Ray,
+      multiR3Ray,
+      multiDotE1,
+      multiDotX2,
+      multiDotE2,
+      multiDotX3
+    );
+    root.add(multiReflGroup);
+
+    // Animated wavefront crest bars (single InstancedMesh draw call, zero per-frame allocs)
+    const wfGeom = new THREE.BoxGeometry(0.034, 0.044, 1.0);
+    wavefrontMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    wavefrontMesh = new THREE.InstancedMesh(wfGeom, wavefrontMat, MAX_WAVEFRONT_BARS);
+    wavefrontMesh.name = 'wavefrontCrestBars';
+    wavefrontMesh.count = 0;
+    wavefrontMesh.visible = false;
+    wavefrontMesh.frustumCulled = false;
+    wavefrontMesh.renderOrder = 14;
+    root.add(wavefrontMesh);
   },
 
   update(params) {
@@ -628,17 +1015,49 @@ const glassBlockExperiment = {
     const n2 = Math.max(1.0, Number(params.n2 ?? 1.52));
     const d = Math.max(0.5, Number(params.thickness ?? 2.8));
     const wavelength = Number(params.wavelength ?? 532);
+    const showMultiRefl = Boolean(params.showMultipleReflections);
+    const showWavefronts = Boolean(params.showWavefronts);
 
     const axisY = BENCH_CONSTANTS.OPTICAL_AXIS_Y;
     const halfD = d / 2;
-    const halfW = BLOCK_WIDTH / 2;
     const rgb = wavelengthToRGB(wavelength);
     const beamHex = isWhite ? 0xf8fafc : rgb.hex;
     const theta1Rad = degToRad(theta1Deg);
 
+    // ─── Snell's Law & Fresnel at Entry Face (reference n2 / 589 nm) ─
+    _incDir.set(Math.cos(theta1Rad), 0, Math.sin(theta1Rad)).normalize();
+    _entryNormal.set(-1, 0, 0);
+    const res1 = snellRefract(_incDir, _entryNormal, n1, n2);
+    const indexMatched = Math.abs(n1 - n2) < 0.005;
+
+    // When showing multiple internal reflections in mono refracting mode, gently shift
+    // entry toward -Z and expand slab width (within viewport) so T₁, T₂, T₃ & R₂, R₃
+    // bounce cleanly between the parallel front and rear faces.
+    const multiActiveMode = showMultiRefl && !isWhite && !res1.tir && !indexMatched;
+    let entryZ = 0;
+    let halfW = BLOCK_WIDTH / 2;
+    let activeIncLen = INCIDENT_LEN;
+    if (multiActiveMode) {
+      const zStepPreview = d * Math.tan(res1.theta2 ?? 0);
+      if (zStepPreview > 0.05) {
+        entryZ = -Math.min(2.35, 2.2 * zStepPreview);
+        const neededHalfW = Math.max(
+          BLOCK_WIDTH / 2,
+          Math.abs(entryZ) + 0.55,
+          entryZ + 5 * zStepPreview + 0.52
+        );
+        halfW = Math.min(MAX_MULTI_HALF_W, neededHalfW);
+        activeIncLen = Math.max(3.9, INCIDENT_LEN - Math.abs(entryZ) * 0.42);
+      }
+    }
+    const activeBlockWidth = halfW * 2;
+
+    // Reset multiple-reflection overlay before tracing this frame
+    hideMultipleReflections();
+
     // ─── Update Block Geometry & Optical Material ────────────────────
     if (typeof block.userData?.setDimensions === 'function') {
-      block.userData.setDimensions(d, BLOCK_HEIGHT, BLOCK_WIDTH);
+      block.userData.setDimensions(d, BLOCK_HEIGHT, activeBlockWidth);
     }
 
     if (glassMat) {
@@ -695,9 +1114,8 @@ const glassBlockExperiment = {
     }
 
     // ─── Incident Ray & Laser Source Placement ───────────────────────
-    _entry.set(-halfD, axisY, 0);
-    _incDir.set(Math.cos(theta1Rad), 0, Math.sin(theta1Rad)).normalize();
-    _incStart.copy(_entry).addScaledVector(_incDir, -INCIDENT_LEN);
+    _entry.set(-halfD, axisY, entryZ);
+    _incStart.copy(_entry).addScaledVector(_incDir, -activeIncLen);
 
     const apertureX = laser.userData?.apertureOffset?.x ?? 1.27;
     laser.rotation.set(0, -Math.atan2(_incDir.z, _incDir.x), 0);
@@ -716,15 +1134,10 @@ const glassBlockExperiment = {
     entryGlow.position.copy(_entry);
     entryGlow.material.color.set(isWhite ? 0xe2e8f0 : beamHex);
 
-    // Entry face dashed surface normal at x = -halfD, z = 0
-    _pA.set(-halfD - 2.6, axisY, 0);
-    _pB.set(-halfD + Math.max(1.9, Math.min(d + 0.9, d * 0.65 + 0.6)), axisY, 0);
+    // Entry face dashed surface normal at x = -halfD, z = entryZ
+    _pA.set(-halfD - 2.6, axisY, entryZ);
+    _pB.set(-halfD + Math.max(1.9, Math.min(d + 0.9, d * 0.65 + 0.6)), axisY, entryZ);
     entryNormalLine.setEndpoints(_pA, _pB, 0x94a3b8, 0.78);
-
-    // ─── Snell's Law & Fresnel at Entry Face (reference n2 / 589 nm) ─
-    _entryNormal.set(-1, 0, 0);
-    const res1 = snellRefract(_incDir, _entryNormal, n1, n2);
-    const indexMatched = Math.abs(n1 - n2) < 0.005;
 
     // Entry incident angle arc (θ₁)
     const showTheta1 = theta1Deg >= 2;
@@ -984,10 +1397,13 @@ const glassBlockExperiment = {
       // ─── Monochromatic Mode ────────────────────────────────────────
       if (whiteGroup) whiteGroup.visible = false;
 
-      // Entry Fresnel reflected ray
+      // Entry Fresnel reflected ray (R₁)
       const entryReflEnd = _entry.clone().addScaledVector(res1.reflected, REFLECT_LEN);
       if (res1.tir) {
         entryReflectRay.setEndpoints(_entry, entryReflEnd, 1.0, beamHex);
+      } else if (multiActiveMode) {
+        const reflOpacity = Math.max(0.24, Math.pow(res1.fresnelR, 0.45));
+        entryReflectRay.setEndpoints(_entry, entryReflEnd, reflOpacity, beamHex);
       } else if (res1.fresnelR > 0.01) {
         const reflOpacity = Math.max(0.18, Math.pow(res1.fresnelR, 0.45));
         entryReflectRay.setEndpoints(_entry, entryReflEnd, reflOpacity, beamHex);
@@ -1107,6 +1523,11 @@ const glassBlockExperiment = {
           internalHitDot.visible = hitIntRefl.t > 0.05;
           internalHitDot.position.copy(hitIntRefl.point);
           internalHitDot.material.color.set(beamHex);
+        } else if (multiActiveMode && hitRear) {
+          // B₁ is the first internal bounce leg leading into B₂ → T₂ and R₂
+          const opB1 = ghostOpacity(res1.fresnelT * res2.fresnelR, 1);
+          exitReflectRay.setEndpoints(_exitPt, hitIntRefl.point, opB1, beamHex);
+          internalHitDot.visible = false;
         } else if (res2.fresnelR > 0.01) {
           const intOp = Math.max(0.16, Math.pow(res2.fresnelR, 0.45));
           exitReflectRay.setEndpoints(_exitPt, hitIntRefl.point, intOp, beamHex);
@@ -1125,6 +1546,185 @@ const glassBlockExperiment = {
           emergentRay.setEndpoints(_exitPt, _endPt, emOpacity, beamHex);
         } else {
           emergentRay.visible = false;
+        }
+
+        // ─── Multiple Internal Reflections: B₁→B₂→T₂, B₃→B₄→T₃ & R₂, R₃ ─
+        if (multiActiveMode && hitRear && !res2.tir && res2.refracted && multiReflGroup) {
+          multiReflGroup.visible = true;
+
+          const emDir = res2.refracted;
+          const emPerpX = -emDir.z;
+          const emPerpZ = emDir.x;
+          const canLabelGhosts = Math.abs(_exitPt.z - _entry.z) >= 0.24;
+
+          const tPrimaryOpts = {
+            fontSize: 26,
+            color: '#f8fafc',
+            bg: 'rgba(8, 13, 24, 0.88)',
+            borderColor: 'rgba(56, 189, 248, 0.72)',
+            paddingX: 9,
+            paddingY: 4,
+            scale: 0.0092,
+          };
+          const tGhostOpts = {
+            fontSize: 24,
+            color: '#e2e8f0',
+            bg: 'rgba(8, 13, 24, 0.84)',
+            borderColor: 'rgba(148, 163, 184, 0.56)',
+            paddingX: 8,
+            paddingY: 3,
+            scale: 0.0088,
+          };
+          const rGhostOpts = {
+            fontSize: 22,
+            color: '#cbd5e1',
+            bg: 'rgba(8, 13, 24, 0.80)',
+            borderColor: 'rgba(148, 163, 184, 0.42)',
+            paddingX: 7,
+            paddingY: 3,
+            scale: 0.0082,
+          };
+
+          // Compact T₁ label alongside main emergent beam (kept cleanly outside exit face)
+          _mLabelPos.set(
+            Math.max(halfD + 0.48, _exitPt.x + emDir.x * 1.25 + emPerpX * 0.26),
+            axisY + 0.16,
+            _exitPt.z + emDir.z * 1.25 + emPerpZ * 0.26
+          );
+          t1Label = updateSpriteLabel(root, t1Label, 'T₁', tPrimaryOpts, _mLabelPos);
+          t1Label.visible = true;
+
+          const intB1 = res1.fresnelT * res2.fresnelR;
+
+          // First entry-face internal bounce point E₁ (end of B₁)
+          if (hitIntRefl.t > 0.05 && hitIntRefl.normal.x > 0.5) {
+            const ptE1 = hitIntRefl.point;
+            multiDotE1.visible = true;
+            multiDotE1.position.copy(ptE1);
+            multiDotE1.material.color.set(beamHex);
+
+            const resE1 = snellRefract(res2.reflected, hitIntRefl.normal, n2, n1);
+
+            // Secondary reflected ghost R₂ emerging on entry face (parallel to R₁)
+            if (!resE1.tir && resE1.refracted) {
+              const opR2 = ghostOpacity(intB1 * resE1.fresnelT, 1);
+              _mEnd.copy(ptE1).addScaledVector(resE1.refracted, GHOST_REFLECT_LEN_2);
+              multiR2Ray.setEndpoints(ptE1, _mEnd, opR2, beamHex);
+
+              if (canLabelGhosts) {
+                const rPerpX = resE1.refracted.z;
+                const rPerpZ = -resE1.refracted.x;
+                _mLabelPos.set(
+                  Math.min(-halfD - 0.48, ptE1.x + resE1.refracted.x * 1.2 + rPerpX * 0.26),
+                  axisY + 0.15,
+                  ptE1.z + resE1.refracted.z * 1.2 + rPerpZ * 0.26
+                );
+                r2Label = updateSpriteLabel(root, r2Label, 'R₂', rGhostOpts, _mLabelPos);
+                r2Label.visible = true;
+              }
+            }
+
+            // Internal leg B₂: E₁ → X₂
+            const intB2 = intB1 * resE1.fresnelR;
+            const hitB2 = intersectBlockBounds(ptE1, resE1.reflected, halfD, halfW);
+            if (hitB2.t > 0.05) {
+              const opB2 = ghostOpacity(intB2, 2);
+              multiB2Ray.setEndpoints(ptE1, hitB2.point, opB2, beamHex);
+
+              // Rear-face exit point X₂ → emergent beam T₂ & bounce leg B₃
+              if (hitB2.hitRear) {
+                const ptX2 = hitB2.point;
+                multiDotX2.visible = true;
+                multiDotX2.position.copy(ptX2);
+                multiDotX2.material.color.set(beamHex);
+
+                const resX2 = snellRefract(resE1.reflected, hitB2.normal, n2, n1);
+                if (!resX2.tir && resX2.refracted) {
+                  const opT2 = ghostOpacity(intB2 * resX2.fresnelT, 2);
+                  _mEnd.copy(ptX2).addScaledVector(resX2.refracted, GHOST_EMERGENT_LEN_2);
+                  multiT2Ray.setEndpoints(ptX2, _mEnd, opT2, beamHex);
+
+                  if (canLabelGhosts) {
+                    _mLabelPos.set(
+                      Math.max(halfD + 0.48, ptX2.x + emDir.x * 1.25 + emPerpX * 0.26),
+                      axisY + 0.16,
+                      ptX2.z + emDir.z * 1.25 + emPerpZ * 0.26
+                    );
+                    t2Label = updateSpriteLabel(root, t2Label, 'T₂', tGhostOpts, _mLabelPos);
+                    t2Label.visible = true;
+                  }
+                }
+
+                // Internal leg B₃: X₂ → E₂
+                const intB3 = intB2 * resX2.fresnelR;
+                const hitB3 = intersectBlockBounds(ptX2, resX2.reflected, halfD, halfW);
+                if (hitB3.t > 0.05) {
+                  const opB3 = ghostOpacity(intB3, 3);
+                  multiB3Ray.setEndpoints(ptX2, hitB3.point, opB3, beamHex);
+
+                  // Second entry-face bounce point E₂ → ghost R₃ & leg B₄
+                  if (hitB3.normal.x > 0.5) {
+                    const ptE2 = hitB3.point;
+                    multiDotE2.visible = true;
+                    multiDotE2.position.copy(ptE2);
+                    multiDotE2.material.color.set(beamHex);
+
+                    const resE2 = snellRefract(resX2.reflected, hitB3.normal, n2, n1);
+                    if (!resE2.tir && resE2.refracted) {
+                      const opR3 = ghostOpacity(intB3 * resE2.fresnelT, 3);
+                      _mEnd.copy(ptE2).addScaledVector(resE2.refracted, GHOST_REFLECT_LEN_3);
+                      multiR3Ray.setEndpoints(ptE2, _mEnd, opR3, beamHex);
+
+                      if (canLabelGhosts) {
+                        const rPerpX = resE2.refracted.z;
+                        const rPerpZ = -resE2.refracted.x;
+                        _mLabelPos.set(
+                          Math.min(-halfD - 0.48, ptE2.x + resE2.refracted.x * 1.2 + rPerpX * 0.26),
+                          axisY + 0.15,
+                          ptE2.z + resE2.refracted.z * 1.2 + rPerpZ * 0.26
+                        );
+                        r3Label = updateSpriteLabel(root, r3Label, 'R₃', rGhostOpts, _mLabelPos);
+                        r3Label.visible = true;
+                      }
+                    }
+
+                    // Internal leg B₄: E₂ → X₃
+                    const intB4 = intB3 * resE2.fresnelR;
+                    const hitB4 = intersectBlockBounds(ptE2, resE2.reflected, halfD, halfW);
+                    if (hitB4.t > 0.05) {
+                      const opB4 = ghostOpacity(intB4, 4);
+                      multiB4Ray.setEndpoints(ptE2, hitB4.point, opB4, beamHex);
+
+                      // Rear-face exit point X₃ → emergent beam T₃
+                      if (hitB4.hitRear) {
+                        const ptX3 = hitB4.point;
+                        multiDotX3.visible = true;
+                        multiDotX3.position.copy(ptX3);
+                        multiDotX3.material.color.set(beamHex);
+
+                        const resX3 = snellRefract(resE2.reflected, hitB4.normal, n2, n1);
+                        if (!resX3.tir && resX3.refracted) {
+                          const opT3 = ghostOpacity(intB4 * resX3.fresnelT, 4);
+                          _mEnd.copy(ptX3).addScaledVector(resX3.refracted, GHOST_EMERGENT_LEN_3);
+                          multiT3Ray.setEndpoints(ptX3, _mEnd, opT3, beamHex);
+
+                          if (canLabelGhosts) {
+                            _mLabelPos.set(
+                              Math.max(halfD + 0.48, ptX3.x + emDir.x * 1.25 + emPerpX * 0.26),
+                              axisY + 0.16,
+                              ptX3.z + emDir.z * 1.25 + emPerpZ * 0.26
+                            );
+                            t3Label = updateSpriteLabel(root, t3Label, 'T₃', tGhostOpts, _mLabelPos);
+                            t3Label.visible = true;
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
 
         if (hitRear && !res2.tir) {
@@ -1158,6 +1758,85 @@ const glassBlockExperiment = {
           dispTickB.visible = false;
           if (dispLabel) dispLabel.visible = false;
         }
+      }
+    }
+
+    // ─── Wavefront Crest Bars (λ_vis → λ_vis·n₁/n₂ → λ_vis) ─────────
+    if (showWavefronts && wavefrontMesh) {
+      const effectiveNm = isWhite ? 589 : wavelength;
+      const lambdaVis = 0.72 * (effectiveNm / 550);
+      const lambdaInt = lambdaVis * (n1 / n2);
+      const cosT1 = Math.max(0.25, Math.cos(theta1Rad));
+      const cosT2 = res1.tir ? cosT1 : Math.cos(res1.theta2 ?? 0);
+
+      waveState.active = true;
+      waveState.axisY = axisY;
+      waveState.halfD = halfD;
+      waveState.halfW = halfW;
+      waveState.lambda1 = lambdaVis;
+      waveState.lambda2 = lambdaInt;
+      waveState.halfSpanIn = WAVE_BAR_HALF_SPAN;
+      waveState.halfSpanInt = Math.min(
+        0.62,
+        Math.max(0.32, WAVE_BAR_HALF_SPAN * (cosT2 / cosT1))
+      );
+      waveState.incStart.copy(_incStart);
+      waveState.incDir.copy(_incDir);
+      waveState.incLen = activeIncLen;
+      waveState.entry.copy(_entry);
+
+      waveState.hasEntryTir = Boolean(res1.tir);
+      waveState.entryReflDir.copy(res1.reflected);
+      waveState.entryReflLen = REFLECT_LEN;
+
+      if (!res1.tir && res1.refracted) {
+        waveState.hasInternal = true;
+        waveState.refrDir.copy(res1.refracted);
+        waveState.intLen = _entry.distanceTo(_exitPt);
+        waveState.exitPt.copy(_exitPt);
+        waveState.exitNormal.copy(_exitNormal);
+        waveState.hitRear = hitRear;
+
+        if (res2 && !res2.tir && res2.refracted) {
+          waveState.hasEmergent = true;
+          waveState.emergDir.copy(res2.refracted);
+          waveState.emergLen = EMERGENT_LEN;
+          waveState.hasExitTir = false;
+          waveState.exitReflLen = 0;
+        } else if (res2 && res2.tir) {
+          waveState.hasEmergent = false;
+          waveState.hasExitTir = true;
+          waveState.exitReflDir.copy(res2.reflected);
+          const hitTirRefl = intersectBlockBounds(_exitPt, res2.reflected, halfD, halfW);
+          waveState.exitReflLen = hitTirRefl.t;
+        } else {
+          waveState.hasEmergent = false;
+          waveState.hasExitTir = false;
+        }
+      } else {
+        waveState.hasInternal = false;
+        waveState.hasEmergent = false;
+        waveState.hasExitTir = false;
+      }
+
+      if (wavefrontMat) {
+        if (isWhite) {
+          wavefrontMat.color.setHex(0xf8fafc);
+          wavefrontMat.opacity = 0.78;
+        } else {
+          _wfColor.setHex(beamHex).lerp(_whiteColor, 0.52);
+          wavefrontMat.color.copy(_wfColor);
+          wavefrontMat.opacity = 0.9;
+        }
+      }
+
+      wavefrontMesh.visible = true;
+      updateWavefrontBars(lastElapsed);
+    } else {
+      waveState.active = false;
+      if (wavefrontMesh) {
+        wavefrontMesh.visible = false;
+        wavefrontMesh.count = 0;
       }
     }
 
@@ -1198,6 +1877,12 @@ const glassBlockExperiment = {
       note = `Cauchy dispersion splits white light inside the block (n₃₉₀=${nViolet.toFixed(3)}, n₆₉₀=${nRed.toFixed(3)}). Emergent rainbow rays stay parallel.`;
     } else if (criticalDeg !== null && criticalDeg - theta1Deg < 8) {
       note = `Approaching critical angle θc = ${critText} — partial Fresnel reflection R rises sharply.`;
+    } else if (showWavefronts && !res1.tir) {
+      const lamIn = Math.round(isWhite ? 589 : wavelength);
+      const lamGlass = Math.round(lamIn * (n1 / n2));
+      note = `Wavefronts slow inside the block (v = c/n), compressing crest spacing to λ₂ = λ₁·(n₁/n₂) ≈ ${lamGlass} nm before expanding back to ${lamIn} nm.`;
+    } else if (multiActiveMode && hitRear && !res2?.tir) {
+      note = 'Multiple internal reflections (B₁→B₂→T₂, B₃→B₄→T₃) produce weaker parallel emergent ghosts T₂, T₃ and reflected ghosts R₂, R₃.';
     } else if (hitRear && Math.abs(deltaZ ?? 0) > 0.05) {
       note = 'Emergent ray is parallel to the incident ray, shifted laterally by Δz = d·sin(θ₁−θ₂)/cosθ₂.';
     }
@@ -1408,7 +2093,16 @@ const glassBlockExperiment = {
     }
   },
 
+  tick(elapsed) {
+    lastElapsed = elapsed;
+    if (!root || !wavefrontMesh || !waveState.active) return;
+    updateWavefrontBars(elapsed);
+  },
+
   dispose(scene) {
+    if (wavefrontMesh && typeof wavefrontMesh.dispose === 'function') {
+      wavefrontMesh.dispose();
+    }
     if (root) {
       scene.remove(root);
       disposeObject3D(root);
@@ -1426,6 +2120,29 @@ const glassBlockExperiment = {
     internalRay = null;
     exitReflectRay = null;
     emergentRay = null;
+
+    multiReflGroup = null;
+    multiB2Ray = null;
+    multiT2Ray = null;
+    multiR2Ray = null;
+    multiB3Ray = null;
+    multiB4Ray = null;
+    multiT3Ray = null;
+    multiR3Ray = null;
+    multiDotE1 = null;
+    multiDotX2 = null;
+    multiDotE2 = null;
+    multiDotX3 = null;
+    t1Label = null;
+    t2Label = null;
+    t3Label = null;
+    r2Label = null;
+    r3Label = null;
+
+    wavefrontMesh = null;
+    wavefrontMat = null;
+    lastElapsed = 0;
+    waveState.active = false;
 
     whiteGroup = null;
     whiteSamples = [];

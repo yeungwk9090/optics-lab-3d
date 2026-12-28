@@ -31,6 +31,15 @@ const SCREEN_HEIGHT = 2.0;
 const SCREEN_CANVAS_W = 1024;
 const SCREEN_CANVAS_H = 192;
 
+// Far-right vertical white target card for Newton's 2nd recombination prism
+const CARD_WIDTH = 3.2;
+const CARD_HEIGHT = 2.2;
+const CARD_THICKNESS = 0.1;
+const CARD_CANVAS_W = 512;
+const CARD_CANVAS_H = 352;
+const I1_MIN_DEG = 10;
+const I1_MAX_DEG = 85;
+
 // ─── Module-Scoped Scene State ───────────────────────────────────────
 let root = null;
 let uiBridge = null;
@@ -47,6 +56,14 @@ let stageMat = null;
 let stageEdges = null;
 let stageEdgesMat = null;
 let currentApexDeg = null;
+
+// Newton's 2nd identical inverted prism (rotated 180°)
+let prism2Group = null;
+let prism2Mesh = null;
+let prism2Edges = null;
+let stage2Mesh = null;
+let stage2Edges = null;
+let currentApex2Deg = null;
 
 // Surrounding medium visual cue (shown when n1 > 1.02)
 let mediumGroup = null;
@@ -73,6 +90,7 @@ let backExtLine = null;
 // Angle arcs & labels
 let i1Arc = null;
 let r1Arc = null;
+let r2Arc = null;
 let i2Arc = null;
 let deltaArc = null;
 let apexArc = null;
@@ -81,6 +99,14 @@ let i1Label = null;
 let i2Label = null;
 let deltaLabel = null;
 let apexLabel = null;
+
+// Minimum-deviation parallel-to-base visual indicator
+let minDevGroup = null;
+let minDevInternalLine = null;
+let minDevBaseLine = null;
+let minDevPerpLine = null;
+let minDevChevrons = null;
+let minDevLabel = null;
 
 // Hit markers
 let entryDot = null;
@@ -104,9 +130,63 @@ let screenCanvas = null;
 let screenCtx = null;
 let screenTexture = null;
 
+// Newton recombination rays, target card & labels
+let recombineGroup = null;
+let prism2MonoInternalRay = null;
+let prism2MonoExitRay = null;
+let prism2MonoBounceRay = null;
+let prism2EntryDot = null;
+let prism2EntryGlow = null;
+let prism2ExitDot = null;
+let prism2ExitGlow = null;
+let whitePrism2InternalRays = [];
+let whitePrism2ExitRays = [];
+let whitePrism2InternalFanMesh = null;
+let whitePrism2ExitFanMesh = null;
+let recombinedWhiteRay = null;
+let prism2Label = null;
+
+let targetCardGroup = null;
+let targetCardCanvas = null;
+let targetCardCtx = null;
+let targetCardTexture = null;
+let targetHitSpotCore = null;
+let targetHitSpotGlow = null;
+let targetCardLabel = null;
+
+// Snap-to-minimum-deviation state tracking
+let prevSnapMinDev = false;
+let prevSnapApex = null;
+let prevSnapN2 = null;
+let prevSnapN1 = null;
+let prevSnapI1 = null;
+let isApplyingSnap = false;
+let lastSnapBlockedMsg = '';
+
 // Reusable temp vectors
 const _tmpV1 = new THREE.Vector3();
 const _tmpV2 = new THREE.Vector3();
+
+function clamp(val, lo, hi) {
+  return Math.max(lo, Math.min(hi, val));
+}
+
+function computeMinDevState(apexDeg, n1, n2) {
+  const halfA = degToRad(apexDeg) / 2;
+  const rawSin = (n2 / n1) * Math.sin(halfA);
+  if (n2 <= n1 + 1e-4 || rawSin <= 0 || rawSin >= 0.999) {
+    return { possible: false, iMinDeg: null, dMinDeg: null };
+  }
+  const iMinDeg = radToDeg(Math.asin(clamp(rawSin, 0, 0.999)));
+  if (iMinDeg < I1_MIN_DEG || iMinDeg > I1_MAX_DEG) {
+    return { possible: false, iMinDeg, dMinDeg: 2 * iMinDeg - apexDeg };
+  }
+  const check = prismAngles(apexDeg, iMinDeg, n1, n2);
+  if (check.tirAtEntry || check.tirAtExit) {
+    return { possible: false, iMinDeg: null, dMinDeg: null };
+  }
+  return { possible: true, iMinDeg, dMinDeg: 2 * iMinDeg - apexDeg };
+}
 
 // ─── Geometry & Math Helpers ─────────────────────────────────────────
 function getPrismGeometryParams(apexDeg) {
@@ -434,6 +514,188 @@ function tracePrismRay(apexDeg, i1Deg, n1, n2Eff) {
   };
 }
 
+/**
+ * Geometry parameters for the identical 180°-rotated (inverted) 2nd prism centered at (cx2, cz2).
+ * Under 180° rotation about Y: (x, z) -> (cx2 - x, cz2 - z).
+ */
+function getInvertedPrismGeometryParams(apexDeg, cx2, cz2) {
+  const g1 = getPrismGeometryParams(apexDeg);
+  const zTop = cz2 - g1.zBase; // Horizontal top base face
+  const zBot = cz2 - g1.zApex; // Bottom inverted apex pointing toward +Z
+  return {
+    A: g1.A,
+    halfA: g1.halfA,
+    halfBase: g1.halfBase,
+    cx: cx2,
+    cz: cz2,
+    zTop,
+    zBot,
+    // Outward unit normals (exact negatives of Prism 1's normals!)
+    nLeftX: -g1.nRightX, // -cos(A/2)
+    nLeftZ: -g1.nRightZ, // +sin(A/2)
+    nRightX: -g1.nLeftX, // +cos(A/2)
+    nRightZ: -g1.nLeftZ, // +sin(A/2)
+    nBaseX: 0,
+    nBaseZ: -1,
+    pBot: { x: cx2, z: zBot },
+    pTopLeft: { x: cx2 - g1.halfBase, z: zTop },
+    pTopRight: { x: cx2 + g1.halfBase, z: zTop },
+  };
+}
+
+/**
+ * Intersect a 2D ray (ox, oz) + t*(dx, dz) against the inverted Prism 2 faces.
+ * `fromOutside = true` checks entering hits (d · nOut < 0); `false` checks exiting hits (d · nOut > 0).
+ */
+function intersectInvertedPrism(ox, oz, dx, dz, g2, fromOutside, skipFace = '') {
+  let best = { t: Infinity, face: 'none', x: ox, z: oz, nx: 0, nz: 0 };
+  const signOk = (denom) => (fromOutside ? denom < -1e-6 : denom > 1e-6);
+
+  // Left face (parallel to Prism 1 right face): passes through pBot with outward normal (nLeftX, nLeftZ)
+  if (skipFace !== 'left') {
+    const denom = dx * g2.nLeftX + dz * g2.nLeftZ;
+    if (signOk(denom)) {
+      const t = ((g2.pBot.x - ox) * g2.nLeftX + (g2.pBot.z - oz) * g2.nLeftZ) / denom;
+      if (t > 1e-4 && t < best.t) {
+        const hx = ox + dx * t;
+        const hz = oz + dz * t;
+        if (hz >= g2.zTop - 1e-3 && hz <= g2.zBot + 1e-3) {
+          best = { t, face: 'left', x: hx, z: hz, nx: g2.nLeftX, nz: g2.nLeftZ };
+        }
+      }
+    }
+  }
+
+  // Right face (parallel to Prism 1 left face): passes through pBot with outward normal (nRightX, nRightZ)
+  if (skipFace !== 'right') {
+    const denom = dx * g2.nRightX + dz * g2.nRightZ;
+    if (signOk(denom)) {
+      const t = ((g2.pBot.x - ox) * g2.nRightX + (g2.pBot.z - oz) * g2.nRightZ) / denom;
+      if (t > 1e-4 && t < best.t) {
+        const hx = ox + dx * t;
+        const hz = oz + dz * t;
+        if (hz >= g2.zTop - 1e-3 && hz <= g2.zBot + 1e-3) {
+          best = { t, face: 'right', x: hx, z: hz, nx: g2.nRightX, nz: g2.nRightZ };
+        }
+      }
+    }
+  }
+
+  // Top base face: z = zTop, outward normal (0, -1)
+  if (skipFace !== 'base') {
+    const denom = dz * g2.nBaseZ;
+    if (signOk(denom)) {
+      const t = (g2.zTop - oz) / dz;
+      if (t > 1e-4 && t < best.t) {
+        const hx = ox + dx * t;
+        if (hx >= g2.cx - g2.halfBase - 1e-3 && hx <= g2.cx + g2.halfBase + 1e-3) {
+          best = { t, face: 'base', x: hx, z: g2.zTop, nx: 0, nz: -1 };
+        }
+      }
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Exact 2D Snell's Law ray trace through inverted Prism 2.
+ */
+function traceSecondPrismRay(ox, oz, dx, dz, n1, n2Eff, g2) {
+  const entry = intersectInvertedPrism(ox, oz, dx, dz, g2, true);
+  if (entry.face === 'none') {
+    return { hit: false };
+  }
+
+  const inSnell = snellRefract(
+    new THREE.Vector3(dx, 0, dz),
+    new THREE.Vector3(entry.nx, 0, entry.nz),
+    n1,
+    n2Eff
+  );
+  if (inSnell.tir) {
+    return {
+      hit: true,
+      tirAtEntry: true,
+      tirAtExit: false,
+      enterFace: entry.face,
+      inX: entry.x,
+      inZ: entry.z,
+      dReflX: inSnell.reflected.x,
+      dReflZ: inSnell.reflected.z,
+    };
+  }
+
+  const dIntX = inSnell.refracted.x;
+  const dIntZ = inSnell.refracted.z;
+  const exitHit = intersectInvertedPrism(entry.x, entry.z, dIntX, dIntZ, g2, false, entry.face);
+  if (exitHit.face === 'none') {
+    return {
+      hit: true,
+      tirAtEntry: false,
+      tirAtExit: true,
+      enterFace: entry.face,
+      exitFace: 'none',
+      inX: entry.x,
+      inZ: entry.z,
+      outX: entry.x + dIntX * 1.5,
+      outZ: entry.z + dIntZ * 1.5,
+      dIntX,
+      dIntZ,
+    };
+  }
+
+  const outSnell = snellRefract(
+    new THREE.Vector3(dIntX, 0, dIntZ),
+    new THREE.Vector3(-exitHit.nx, 0, -exitHit.nz),
+    n2Eff,
+    n1
+  );
+  if (outSnell.tir) {
+    const bounceHit = intersectInvertedPrism(
+      exitHit.x,
+      exitHit.z,
+      outSnell.reflected.x,
+      outSnell.reflected.z,
+      g2,
+      false,
+      exitHit.face
+    );
+    return {
+      hit: true,
+      tirAtEntry: false,
+      tirAtExit: true,
+      enterFace: entry.face,
+      exitFace: exitHit.face,
+      inX: entry.x,
+      inZ: entry.z,
+      outX: exitHit.x,
+      outZ: exitHit.z,
+      dIntX,
+      dIntZ,
+      dBounceX: outSnell.reflected.x,
+      dBounceZ: outSnell.reflected.z,
+      bounceHit,
+    };
+  }
+
+  return {
+    hit: true,
+    tirAtEntry: false,
+    tirAtExit: false,
+    enterFace: entry.face,
+    exitFace: exitHit.face,
+    inX: entry.x,
+    inZ: entry.z,
+    outX: exitHit.x,
+    outZ: exitHit.z,
+    dIntX,
+    dIntZ,
+    dExitX: outSnell.refracted.x,
+    dExitZ: outSnell.refracted.z,
+  };
+}
+
 // ─── Procedural Visual Builders ──────────────────────────────────────
 function createSolidLine(pointCount, color = 0x38bdf8, opacity = 0.85) {
   const positions = new Float32Array(pointCount * 3);
@@ -679,6 +941,360 @@ function rebuildPrismGeometry(apexDeg) {
   stageEdges = new THREE.LineSegments(stageEdgeGeom, stageEdgesMat);
   stageEdges.position.copy(stageMesh.position);
   prismGroup.add(stageEdges);
+}
+
+function rebuildPrism2Geometry(apexDeg) {
+  if (!prism2Group) return;
+  if (currentApex2Deg === apexDeg && prism2Mesh) return;
+  currentApex2Deg = apexDeg;
+
+  const axisY = BENCH_CONSTANTS.OPTICAL_AXIS_Y;
+
+  if (prism2Mesh) {
+    prism2Group.remove(prism2Mesh);
+    prism2Mesh.geometry.dispose();
+  }
+  if (prism2Edges) {
+    prism2Group.remove(prism2Edges);
+    prism2Edges.geometry.dispose();
+  }
+  if (stage2Mesh) {
+    prism2Group.remove(stage2Mesh);
+    stage2Mesh.geometry.dispose();
+  }
+  if (stage2Edges) {
+    prism2Group.remove(stage2Edges);
+    stage2Edges.geometry.dispose();
+  }
+
+  const shape = buildPrismShape(apexDeg, 0);
+  const extrudeGeom = new THREE.ExtrudeGeometry(shape, {
+    depth: PRISM_DEPTH,
+    bevelEnabled: true,
+    bevelThickness: 0.025,
+    bevelSize: 0.02,
+    bevelSegments: 2,
+  });
+  extrudeGeom.translate(0, 0, -PRISM_DEPTH / 2);
+  extrudeGeom.rotateX(Math.PI / 2);
+  extrudeGeom.computeVertexNormals();
+
+  prism2Mesh = new THREE.Mesh(extrudeGeom, prismGlassMat);
+  prism2Mesh.position.y = axisY;
+  prism2Mesh.renderOrder = 4;
+  prism2Mesh.castShadow = false;
+  prism2Group.add(prism2Mesh);
+
+  const edgeBaseGeom = new THREE.ExtrudeGeometry(shape, {
+    depth: PRISM_DEPTH,
+    bevelEnabled: false,
+  });
+  edgeBaseGeom.translate(0, 0, -PRISM_DEPTH / 2);
+  edgeBaseGeom.rotateX(Math.PI / 2);
+  const edgesGeom = new THREE.EdgesGeometry(edgeBaseGeom, 25);
+  edgeBaseGeom.dispose();
+
+  prism2Edges = new THREE.LineSegments(edgesGeom, prismEdgesMat);
+  prism2Edges.position.y = axisY;
+  prism2Edges.renderOrder = 6;
+  prism2Group.add(prism2Edges);
+
+  const stageShape = buildPrismShape(apexDeg, 0.24);
+  const stageThickness = 0.14;
+  const stageGeom = new THREE.ExtrudeGeometry(stageShape, {
+    depth: stageThickness,
+    bevelEnabled: true,
+    bevelThickness: 0.015,
+    bevelSize: 0.015,
+    bevelSegments: 1,
+  });
+  stageGeom.translate(0, 0, -stageThickness / 2);
+  stageGeom.rotateX(Math.PI / 2);
+
+  stage2Mesh = new THREE.Mesh(stageGeom, stageMat);
+  stage2Mesh.position.y = axisY - PRISM_DEPTH / 2 - stageThickness / 2 - 0.01;
+  stage2Mesh.receiveShadow = true;
+  stage2Mesh.castShadow = true;
+  prism2Group.add(stage2Mesh);
+
+  const stageEdgeGeom = new THREE.EdgesGeometry(stageGeom, 35);
+  stage2Edges = new THREE.LineSegments(stageEdgeGeom, stageEdgesMat);
+  stage2Edges.position.copy(stage2Mesh.position);
+  prism2Group.add(stage2Edges);
+}
+
+/**
+ * Build the far-right vertical white target card for Newton's 2nd recombination prism.
+ */
+function buildTargetCard(axisY) {
+  const group = new THREE.Group();
+  group.name = 'newtonWhiteTargetCard';
+  group.visible = false;
+
+  targetCardCanvas = document.createElement('canvas');
+  targetCardCanvas.width = CARD_CANVAS_W;
+  targetCardCanvas.height = CARD_CANVAS_H;
+  targetCardCtx = targetCardCanvas.getContext('2d');
+  targetCardTexture = new THREE.CanvasTexture(targetCardCanvas);
+  targetCardTexture.colorSpace = THREE.SRGBColorSpace;
+  targetCardTexture.minFilter = THREE.LinearFilter;
+  targetCardTexture.magFilter = THREE.LinearFilter;
+
+  // Front matte-white display face pointing toward -X (facing Prism 2!)
+  const faceGeom = new THREE.PlaneGeometry(CARD_WIDTH, CARD_HEIGHT);
+  faceGeom.rotateY(-Math.PI / 2);
+  const faceMat = new THREE.MeshBasicMaterial({
+    map: targetCardTexture,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const faceMesh = new THREE.Mesh(faceGeom, faceMat);
+  faceMesh.position.set(-CARD_THICKNESS / 2 - 0.005, axisY, 0);
+  faceMesh.renderOrder = 3;
+  group.add(faceMesh);
+
+  // Dark anodized backing frame
+  const bodyGeom = new THREE.BoxGeometry(CARD_THICKNESS, CARD_HEIGHT + 0.14, CARD_WIDTH + 0.14);
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.45,
+    metalness: 0.72,
+  });
+  const bodyMesh = new THREE.Mesh(bodyGeom, bodyMat);
+  bodyMesh.position.set(0, axisY, 0);
+  bodyMesh.castShadow = true;
+  bodyMesh.receiveShadow = true;
+  group.add(bodyMesh);
+
+  // Crisp light-slate edge outline so the vertical card reads sharply in 2D top-down schematic view
+  const rimGeom = new THREE.EdgesGeometry(bodyGeom, 25);
+  const rimMat = new THREE.LineBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.78 });
+  const rimLines = new THREE.LineSegments(rimGeom, rimMat);
+  rimLines.position.copy(bodyMesh.position);
+  group.add(rimLines);
+
+  // Thin white top strip along the front edge for crisp 2D top-down clarity
+  const topStripGeom = new THREE.BoxGeometry(0.04, 0.04, CARD_WIDTH);
+  const topStripMat = new THREE.MeshBasicMaterial({ color: 0xf1f5f9, toneMapped: false });
+  const topStrip = new THREE.Mesh(topStripGeom, topStripMat);
+  topStrip.position.set(-CARD_THICKNESS / 2 - 0.005, axisY + CARD_HEIGHT / 2 + 0.075, 0);
+  group.add(topStrip);
+
+  // Support post & circular anodized foot at y = 0
+  const postMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.48, metalness: 0.75 });
+  const rodMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.28, metalness: 0.9 });
+  const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, 0.18, 20), postMat);
+  foot.position.set(0, 0.09, 0);
+  foot.castShadow = true;
+  group.add(foot);
+
+  const postH = Math.max(0.25, axisY - CARD_HEIGHT / 2 - 0.07 - 0.16);
+  const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, postH, 14), rodMat);
+  rod.position.set(0, 0.16 + postH / 2, 0);
+  group.add(rod);
+
+  return group;
+}
+
+/**
+ * Paint the vertical white target card texture with recombined white beam spot or spectral/mono hits.
+ */
+function paintTargetCard(cardHits, isWhiteMode, recombinedSpot, monoRgb, wavelength) {
+  if (!targetCardCtx || !targetCardTexture) return;
+  const ctx = targetCardCtx;
+  const w = CARD_CANVAS_W;
+  const h = CARD_CANVAS_H;
+
+  // Matte light-slate / off-white optical viewing card backdrop so pure-white beam spots pop crisply
+  ctx.globalCompositeOperation = 'source-over';
+  const bg = ctx.createRadialGradient(w / 2, h / 2, 24, w / 2, h / 2, w * 0.65);
+  bg.addColorStop(0, '#dbe4ef');
+  bg.addColorStop(0.7, '#c7d3e2');
+  bg.addColorStop(1, '#aebdce');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle card border & optical reticle
+  ctx.strokeStyle = 'rgba(30, 41, 59, 0.48)';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(8, 8, w - 16, h - 16);
+
+  ctx.strokeStyle = 'rgba(51, 65, 85, 0.22)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(22, h / 2);
+  ctx.lineTo(w - 22, h / 2);
+  ctx.moveTo(w / 2, 44);
+  ctx.lineTo(w / 2, h - 42);
+  ctx.stroke();
+
+  // Subtle scale ticks along optical plane
+  for (let i = 1; i <= 11; i += 1) {
+    const px = 28 + ((w - 56) * i) / 12;
+    const major = i % 3 === 0;
+    ctx.strokeStyle = major ? 'rgba(51, 65, 85, 0.35)' : 'rgba(51, 65, 85, 0.16)';
+    ctx.lineWidth = major ? 2 : 1;
+    ctx.beginPath();
+    ctx.moveTo(px, h / 2 - (major ? 14 : 7));
+    ctx.lineTo(px, h / 2 + (major ? 14 : 7));
+    ctx.stroke();
+  }
+
+  // Crisp printed header label on target card
+  ctx.font = "700 17px 'JetBrains Mono', monospace";
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillText('WHITE TARGET CARD · PRISM 2 EXIT', w / 2, 20);
+
+  if (isWhiteMode && recombinedSpot) {
+    const cx = clamp(recombinedSpot.u, 0.06, 0.94) * w;
+    const cy = h / 2;
+
+    // Subtle dark contrast ring behind bloom so pure white shines unmistakably against the white card
+    const contrast = ctx.createRadialGradient(cx, cy, 18, cx, cy, 96);
+    contrast.addColorStop(0, 'rgba(15, 23, 42, 0.26)');
+    contrast.addColorStop(0.55, 'rgba(15, 23, 42, 0.12)');
+    contrast.addColorStop(1, 'rgba(15, 23, 42, 0)');
+    ctx.fillStyle = contrast;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 96, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Very subtle realistic red/violet micro-fringes at outer edges of the white spot
+    const redRim = ctx.createRadialGradient(cx - 10, cy, 4, cx - 10, cy, 42);
+    redRim.addColorStop(0, 'rgba(248, 113, 113, 0.25)');
+    redRim.addColorStop(1, 'rgba(248, 113, 113, 0)');
+    ctx.fillStyle = redRim;
+    ctx.beginPath();
+    ctx.arc(cx - 10, cy, 42, 0, Math.PI * 2);
+    ctx.fill();
+
+    const vioRim = ctx.createRadialGradient(cx + 10, cy, 4, cx + 10, cy, 42);
+    vioRim.addColorStop(0, 'rgba(167, 139, 250, 0.25)');
+    vioRim.addColorStop(1, 'rgba(167, 139, 250, 0)');
+    ctx.fillStyle = vioRim;
+    ctx.beginPath();
+    ctx.arc(cx + 10, cy, 42, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Radiant pure-white recombined beam spot!
+    const whiteGlow = ctx.createRadialGradient(cx, cy, 4, cx, cy, 62);
+    whiteGlow.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
+    whiteGlow.addColorStop(0.42, 'rgba(255, 255, 255, 0.98)');
+    whiteGlow.addColorStop(0.7, 'rgba(240, 249, 255, 0.55)');
+    whiteGlow.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = whiteGlow;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 62, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.font = "700 18px 'JetBrains Mono', monospace";
+    ctx.fillStyle = '#0f172a';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('RECOMBINED WHITE BEAM (δ_net = 0°)', w / 2, h - 18);
+  } else if (cardHits.length > 0) {
+    for (const hit of cardHits) {
+      if (hit.u < 0.02 || hit.u > 0.98) continue;
+      const cx = hit.u * w;
+      const cy = h / 2;
+      const { r255, g255, b255 } = hit.rgb;
+      const rad = isWhiteMode ? 24 : 38;
+      const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, rad);
+      g.addColorStop(0, '#ffffff');
+      g.addColorStop(0.28, `rgba(${r255}, ${g255}, ${b255}, 0.95)`);
+      g.addColorStop(0.65, `rgba(${r255}, ${g255}, ${b255}, 0.4)`);
+      g.addColorStop(1, `rgba(${r255}, ${g255}, ${b255}, 0)`);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.font = "700 17px 'JetBrains Mono', monospace";
+    ctx.fillStyle = '#0f172a';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(
+      isWhiteMode
+        ? 'PARTIAL SPECTRUM REACHING CARD'
+        : `MONOCHROMATIC λ = ${Math.round(wavelength)} nm (δ_net = 0°)`,
+      w / 2,
+      h - 18
+    );
+  } else {
+    ctx.font = "600 17px 'JetBrains Mono', monospace";
+    ctx.fillStyle = 'rgba(153, 27, 27, 0.8)';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('NO EMERGENT BEAM (TIR / MISSED PRISM 2)', w / 2, h - 18);
+  }
+
+  targetCardTexture.needsUpdate = true;
+}
+
+/**
+ * Update the parallel-to-base geometry indicators (internal guide, base highlight, parallel chevrons).
+ */
+function updateMinDevParallelIndicator(geom, axisY, exitX) {
+  if (!minDevGroup) return;
+  const yMark = axisY + 0.045;
+  const zInt = geom.entryZ;
+  const zBase = geom.zBase;
+  const midX = (geom.entryX + exitX) / 2;
+
+  minDevInternalLine.setEndpoints(
+    _tmpV1.set(geom.entryX, yMark, zInt),
+    _tmpV2.set(exitX, yMark, zInt),
+    0x34d399,
+    0.92
+  );
+
+  const basePos = minDevBaseLine.geometry.attributes.position;
+  basePos.setXYZ(0, -geom.halfBase, yMark, zBase);
+  basePos.setXYZ(1, geom.halfBase, yMark, zBase);
+  basePos.needsUpdate = true;
+
+  minDevPerpLine.setEndpoints(
+    _tmpV1.set(midX, yMark - 0.005, zInt),
+    _tmpV2.set(midX, yMark - 0.005, zBase),
+    0x34d399,
+    0.58
+  );
+
+  // Double parallel chevron marks (>>) centered on the internal ray AND matching (>>) on the base
+  const cPos = minDevChevrons.geometry.attributes.position;
+  const s = 0.14;
+  const h = 0.11;
+  let vi = 0;
+  const putChevron = (cx, cz) => {
+    cPos.setXYZ(vi++, cx - s, yMark + 0.005, cz - h);
+    cPos.setXYZ(vi++, cx + s * 0.4, yMark + 0.005, cz);
+    cPos.setXYZ(vi++, cx - s, yMark + 0.005, cz + h);
+    cPos.setXYZ(vi++, cx + s * 0.4, yMark + 0.005, cz);
+  };
+  putChevron(midX - 0.14, zInt);
+  putChevron(midX + 0.14, zInt);
+  putChevron(-0.14, zBase);
+  putChevron(0.14, zBase);
+  cPos.needsUpdate = true;
+
+  minDevLabel = updateSpriteLabel(
+    minDevGroup,
+    minDevLabel,
+    'r₁ = r₂ = A/2 (Parallel to Base!)',
+    {
+      fontSize: 28,
+      color: '#6ee7b7',
+      bg: 'rgba(6, 78, 59, 0.9)',
+      borderColor: 'rgba(52, 211, 153, 0.8)',
+      paddingX: 12,
+      paddingY: 6,
+      scale: 0.0096,
+    },
+    new THREE.Vector3(0, axisY + 0.1, zBase + 0.54)
+  );
 }
 
 function buildMediumCue(axisY) {
@@ -1023,6 +1639,8 @@ const triangularPrismExperiment = {
     n2: 1.56,
     n1: 1.0,
     wavelength: 550,
+    snapMinDev: false,
+    recombinePrism: false,
   },
   controls: [
     {
@@ -1048,10 +1666,10 @@ const triangularPrismExperiment = {
       key: 'i1',
       type: 'range',
       label: 'Incident angle i₁',
-      min: 15,
-      max: 80,
-      step: 1,
-      decimals: 0,
+      min: I1_MIN_DEG,
+      max: I1_MAX_DEG,
+      step: 0.1,
+      decimals: 1,
       unit: '°',
     },
     {
@@ -1084,11 +1702,31 @@ const triangularPrismExperiment = {
       isWavelength: true,
       enabledWhen: (p) => p.sourceMode === 'mono',
     },
+    {
+      key: 'snapMinDev',
+      type: 'toggle',
+      label: 'Snap to Minimum Deviation (δ_min)',
+      hint: 'Sets i₁ = arcsin(n sin(A/2)) so internal ray runs parallel to prism base',
+    },
+    {
+      key: 'recombinePrism',
+      type: 'toggle',
+      label: "Newton's 2nd Recombination Prism",
+      hint: 'Place an identical inverted prism to recombine the dispersed spectrum back into white light!',
+    },
   ],
 
   async init(scene, ui) {
     uiBridge = ui;
     const axisY = BENCH_CONSTANTS.OPTICAL_AXIS_Y;
+
+    prevSnapMinDev = false;
+    prevSnapApex = null;
+    prevSnapN2 = null;
+    prevSnapN1 = null;
+    prevSnapI1 = null;
+    isApplyingSnap = false;
+    lastSnapBlockedMsg = '';
 
     root = new THREE.Group();
     root.name = 'triangularPrismExperimentRoot';
@@ -1102,7 +1740,7 @@ const triangularPrismExperiment = {
     mediumGroup = buildMediumCue(axisY);
     root.add(mediumGroup);
 
-    // Prism assembly & pedestal
+    // Prism 1 assembly & pedestal
     prismGroup = new THREE.Group();
     prismGroup.name = 'prismAssembly';
     root.add(prismGroup);
@@ -1142,6 +1780,16 @@ const triangularPrismExperiment = {
     currentApexDeg = null;
     rebuildPrismGeometry(this.defaultParams.apexAngle);
 
+    // Newton's 2nd identical inverted prism (rotated 180° around Y)
+    prism2Group = new THREE.Group();
+    prism2Group.name = 'recombinationPrism2Assembly';
+    prism2Group.visible = false;
+    prism2Group.rotation.set(0, Math.PI, 0);
+    prism2Group.add(buildPedestalBase(axisY));
+    root.add(prism2Group);
+    currentApex2Deg = null;
+    rebuildPrism2Geometry(this.defaultParams.apexAngle);
+
     // Dashed surface normals & deviation extension lines
     const p0 = new THREE.Vector3(0, axisY, 0);
     const p1 = new THREE.Vector3(1, axisY, 0);
@@ -1155,10 +1803,35 @@ const triangularPrismExperiment = {
     // Angle arcs
     i1Arc = createSolidLine(ARC_SEGMENTS, 0x7dd3fc, 0.9);
     r1Arc = createSolidLine(ARC_SEGMENTS, 0x38bdf8, 0.65);
+    r2Arc = createSolidLine(ARC_SEGMENTS, 0x34d399, 0.85);
+    r2Arc.visible = false;
     i2Arc = createSolidLine(ARC_SEGMENTS, 0x34d399, 0.9);
     deltaArc = createSolidLine(ARC_SEGMENTS, 0xfbbf24, 0.96);
     apexArc = createSolidLine(ARC_SEGMENTS, 0xcbd5e1, 0.68);
-    root.add(i1Arc, r1Arc, i2Arc, deltaArc, apexArc);
+    root.add(i1Arc, r1Arc, r2Arc, i2Arc, deltaArc, apexArc);
+
+    // Minimum-deviation parallel-to-base indicator group
+    minDevGroup = new THREE.Group();
+    minDevGroup.name = 'minDeviationParallelIndicator';
+    minDevGroup.visible = false;
+    minDevInternalLine = createDashedLine(p0, p1, 0x34d399, 0.15, 0.09, 0.94);
+    minDevInternalLine.renderOrder = 19;
+    minDevBaseLine = createSolidLine(2, 0x34d399, 0.94);
+    minDevBaseLine.renderOrder = 19;
+    minDevPerpLine = createDashedLine(p0, p1, 0x34d399, 0.1, 0.1, 0.58);
+    minDevPerpLine.renderOrder = 16;
+    const chevGeom = new THREE.BufferGeometry();
+    chevGeom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(16 * 3), 3));
+    const chevMat = new THREE.LineBasicMaterial({
+      color: 0x34d399,
+      transparent: true,
+      opacity: 0.96,
+      depthWrite: false,
+    });
+    minDevChevrons = new THREE.LineSegments(chevGeom, chevMat);
+    minDevChevrons.renderOrder = 20;
+    minDevGroup.add(minDevInternalLine, minDevBaseLine, minDevPerpLine, minDevChevrons);
+    root.add(minDevGroup);
 
     // Hit markers
     const eMarker = createHitMarker(0.075, 0.19);
@@ -1216,9 +1889,50 @@ const triangularPrismExperiment = {
     whiteGroup.add(whiteInternalFanMesh, whiteExternalFanMesh);
     root.add(whiteGroup);
 
-    // ─── Curved Viewing Screen ───────────────────────────────────────
+    // ─── Newton Recombination Group (Prism 2 Rays, Fans & Target Spot) ─
+    recombineGroup = new THREE.Group();
+    recombineGroup.name = 'newtonRecombinationRays';
+    recombineGroup.visible = false;
+
+    prism2MonoInternalRay = createLaserRay(monoHex, 0.034, 0.092);
+    prism2MonoExitRay = createLaserRay(monoHex, 0.036, 0.098);
+    prism2MonoBounceRay = createLaserRay(monoHex, 0.03, 0.082);
+    recombineGroup.add(prism2MonoInternalRay, prism2MonoExitRay, prism2MonoBounceRay);
+
+    const p2eMarker = createHitMarker(0.072, 0.18);
+    prism2EntryDot = p2eMarker.core;
+    prism2EntryGlow = p2eMarker.glow;
+    const p2xMarker = createHitMarker(0.072, 0.18);
+    prism2ExitDot = p2xMarker.core;
+    prism2ExitGlow = p2xMarker.glow;
+    recombineGroup.add(prism2EntryDot, prism2EntryGlow, prism2ExitDot, prism2ExitGlow);
+
+    whitePrism2InternalRays = [];
+    whitePrism2ExitRays = [];
+    for (const s of whiteSpectralSamples) {
+      const rInt2 = createLaserRay(s.rgb.hex, 0.017, 0.045);
+      const rExt2 = createLaserRay(s.rgb.hex, 0.018, 0.05);
+      whitePrism2InternalRays.push(rInt2);
+      whitePrism2ExitRays.push(rExt2);
+      recombineGroup.add(rInt2, rExt2);
+    }
+    whitePrism2InternalFanMesh = createSpectralFanMesh(SPECTRAL_COUNT);
+    whitePrism2ExitFanMesh = createSpectralFanMesh(SPECTRAL_COUNT);
+    recombinedWhiteRay = createLaserRay(0xffffff, 0.048, 0.135);
+    recombineGroup.add(whitePrism2InternalFanMesh, whitePrism2ExitFanMesh, recombinedWhiteRay);
+
+    const spotMarker = createHitMarker(0.11, 0.34);
+    targetHitSpotCore = spotMarker.core;
+    targetHitSpotGlow = spotMarker.glow;
+    recombineGroup.add(targetHitSpotCore, targetHitSpotGlow);
+    root.add(recombineGroup);
+
+    // ─── Curved Viewing Screen & Vertical Target Card ────────────────
     screenGroup = buildCurvedViewingScreen(axisY);
     root.add(screenGroup);
+
+    targetCardGroup = buildTargetCard(axisY);
+    root.add(targetCardGroup);
   },
 
   update(params) {
@@ -1227,16 +1941,117 @@ const triangularPrismExperiment = {
     const {
       sourceMode = 'white',
       apexAngle = 60,
-      i1: i1Deg = 48,
+      i1: rawI1Deg = 48,
       n2 = 1.56,
       n1 = 1.0,
       wavelength = 550,
+      snapMinDev = false,
+      recombinePrism = false,
     } = params;
+
+    const i1Deg = clamp(Number.isFinite(Number(rawI1Deg)) ? Number(rawI1Deg) : 48, I1_MIN_DEG, I1_MAX_DEG);
+
+    // ─── Snap-to-Minimum-Deviation Synchronization ───────────────────
+    const minDevState = computeMinDevState(apexAngle, n1, n2);
+    if (!isApplyingSnap && uiBridge && typeof uiBridge.setParams === 'function') {
+      const geomChanged =
+        prevSnapApex !== null &&
+        (Math.abs(apexAngle - prevSnapApex) > 1e-6 ||
+          Math.abs(n2 - prevSnapN2) > 1e-6 ||
+          Math.abs(n1 - prevSnapN1) > 1e-6);
+
+      if (snapMinDev && !prevSnapMinDev) {
+        if (minDevState.possible) {
+          prevSnapMinDev = true;
+          prevSnapApex = apexAngle;
+          prevSnapN2 = n2;
+          prevSnapN1 = n1;
+          prevSnapI1 = minDevState.iMinDeg;
+          lastSnapBlockedMsg = '';
+          isApplyingSnap = true;
+          uiBridge.setParams({ i1: minDevState.iMinDeg });
+          isApplyingSnap = false;
+          return;
+        }
+        prevSnapMinDev = false;
+        prevSnapApex = apexAngle;
+        prevSnapN2 = n2;
+        prevSnapN1 = n1;
+        prevSnapI1 = i1Deg;
+        lastSnapBlockedMsg =
+          n2 <= n1 + 1e-4
+            ? 'Minimum deviation requires n_g > n₀ (denser prism than surrounding medium).'
+            : 'Minimum deviation impossible here: n_g/n₀ · sin(A/2) ≥ 1 causes TIR at the exit face. Lower A or n_g.';
+        isApplyingSnap = true;
+        uiBridge.setParams({ snapMinDev: false });
+        isApplyingSnap = false;
+        return;
+      }
+
+      if (snapMinDev && prevSnapMinDev) {
+        if (geomChanged) {
+          prevSnapApex = apexAngle;
+          prevSnapN2 = n2;
+          prevSnapN1 = n1;
+          if (minDevState.possible) {
+            prevSnapI1 = minDevState.iMinDeg;
+            lastSnapBlockedMsg = '';
+            if (Math.abs(i1Deg - minDevState.iMinDeg) > 1e-4) {
+              isApplyingSnap = true;
+              uiBridge.setParams({ i1: minDevState.iMinDeg });
+              isApplyingSnap = false;
+              return;
+            }
+          } else {
+            prevSnapMinDev = false;
+            prevSnapI1 = i1Deg;
+            lastSnapBlockedMsg =
+              n2 <= n1 + 1e-4
+                ? 'Minimum deviation requires n_g > n₀; Snap auto-disabled.'
+                : 'TIR / grazing limit reached for minimum deviation; Snap auto-disabled.';
+            isApplyingSnap = true;
+            uiBridge.setParams({ snapMinDev: false });
+            isApplyingSnap = false;
+            return;
+          }
+        } else if (
+          prevSnapI1 !== null &&
+          minDevState.possible &&
+          Math.abs(i1Deg - prevSnapI1) > 0.06 &&
+          Math.abs(i1Deg - minDevState.iMinDeg) > 0.06
+        ) {
+          // User manually dragged i1 away from i_min -> uncheck snapMinDev cleanly
+          prevSnapMinDev = false;
+          prevSnapI1 = i1Deg;
+          lastSnapBlockedMsg = '';
+          isApplyingSnap = true;
+          uiBridge.setParams({ snapMinDev: false });
+          isApplyingSnap = false;
+          return;
+        }
+      } else {
+        if (
+          prevSnapMinDev ||
+          geomChanged ||
+          (prevSnapI1 !== null && Math.abs(i1Deg - prevSnapI1) > 1e-4)
+        ) {
+          lastSnapBlockedMsg = '';
+        }
+        prevSnapMinDev = false;
+        prevSnapApex = apexAngle;
+        prevSnapN2 = n2;
+        prevSnapN1 = n1;
+        prevSnapI1 = i1Deg;
+      }
+    }
 
     const isWhite = sourceMode === 'white';
 
-    // Update prism geometry when apex angle changes
+    // Update prism geometries when apex angle changes
     rebuildPrismGeometry(apexAngle);
+    if (recombinePrism) {
+      rebuildPrism2Geometry(apexAngle);
+    }
 
     // Subtle glass tint & IOR response to n2
     if (prismGlassMat) {
@@ -1332,7 +2147,7 @@ const triangularPrismExperiment = {
     i1Label = updateSpriteLabel(
       root,
       i1Label,
-      `i₁ = ${Math.round(i1Deg)}°`,
+      `i₁ = ${i1Deg.toFixed(1)}°`,
       {
         fontSize: 28,
         color: '#bae6fd',
@@ -1356,10 +2171,113 @@ const triangularPrismExperiment = {
     const iMinDeg = hasMinDev ? radToDeg(Math.asin(pMinRatio)) : null;
     const dMinDeg = hasMinDev ? 2 * iMinDeg - apexAngle : null;
 
+    // Exact parallel-to-base check (r1 = r2 = A/2)
+    const isParallelToBase =
+      !refRay.tirAtEntry &&
+      !refRay.tirAtExit &&
+      refRay.hitFace === 'right' &&
+      dMinDeg !== null &&
+      Math.abs(radToDeg(refRay.r1 - geom.halfA)) < 0.35;
+
+    // ─── Position Newton's 2nd Inverted Prism & Vertical Target Card ─
+    let geom2 = null;
+    let cardX = 7.4;
+    let cardZ = 0;
+    let cardFaceX = cardX - CARD_THICKNESS / 2 - 0.005;
+
+    if (recombinePrism) {
+      let cx2;
+      let cz2;
+      const refExitsRight = !refRay.tirAtEntry && !refRay.tirAtExit && refRay.hitFace === 'right';
+      if (refExitsRight) {
+        // Exact 180° point-inversion alignment: central ray enters Prism 2's left face symmetrically
+        // and exits Prism 2's right face at its exact midpoint, parallel to the original incident beam!
+        const cosI2 = Math.max(0.22, refRay.dExitX * geom.nRightX + refRay.dExitZ * geom.nRightZ);
+        const tGap = clamp(1.15 / cosI2, 1.35, 2.35);
+        const hit2X = refRay.exitX + refRay.dExitX * tGap;
+        const hit2Z = refRay.exitZ + refRay.dExitZ * tGap;
+        cx2 = hit2X + refRay.exitX;
+        cz2 = hit2Z + refRay.exitZ;
+
+        // Guarantee clean air gap between the two prisms & their stages (never overlap!)
+        const faceDist = cx2 * geom.nRightX + (cz2 - 2 * geom.zApex) * geom.nRightZ;
+        if (faceDist < 0.72) {
+          const push = 0.72 - faceDist;
+          cx2 += geom.nRightX * push;
+          cz2 += geom.nRightZ * push;
+        }
+      } else {
+        // Standby alignment with clean perpendicular gap when Prism 1 is in TIR
+        cz2 = 0.55;
+        cx2 = (1.15 + (cz2 - 2 * geom.zApex) * Math.sin(geom.halfA)) / Math.cos(geom.halfA);
+      }
+
+      geom2 = getInvertedPrismGeometryParams(apexAngle, cx2, cz2);
+      prism2Group.position.set(cx2, 0, cz2);
+      prism2Group.rotation.set(0, Math.PI, 0);
+
+      // Place vertical white target card cleanly on the far right catching the parallel exit beam
+      const estOut2X = cx2 - geom.entryX;
+      const estOut2Z = cz2 - geom.entryZ;
+      cardX = Math.max(cx2 + geom.halfBase + 1.25, estOut2X + Math.max(1.6, dIncX * 2.4));
+      cardFaceX = cardX - CARD_THICKNESS / 2 - 0.005;
+      if (refExitsRight && dIncX > 1e-4) {
+        const tCardEst = (cardFaceX - estOut2X) / dIncX;
+        cardZ = clamp(estOut2Z + dIncZ * tCardEst, -3.5, 3.5);
+      } else {
+        cardZ = 0;
+      }
+      targetCardGroup.position.set(cardX, 0, cardZ);
+
+      prism2Label = updateSpriteLabel(
+        recombineGroup,
+        prism2Label,
+        'Prism 2 (Inverted 180°)',
+        {
+          fontSize: 26,
+          color: '#bae6fd',
+          bg: 'rgba(15, 23, 42, 0.86)',
+          borderColor: 'rgba(56, 189, 248, 0.5)',
+          paddingX: 10,
+          paddingY: 5,
+          scale: 0.0092,
+        },
+        new THREE.Vector3(cx2, axisY + 0.08, geom2.zTop - 0.44)
+      );
+      prism2Label.visible = true;
+    }
+
     // ─── Update Mode-Specific Visuals ────────────────────────────────
     monoGroup.visible = !isWhite;
     whiteGroup.visible = isWhite;
-    screenGroup.visible = true;
+    screenGroup.visible = !recombinePrism;
+    prism2Group.visible = recombinePrism;
+    recombineGroup.visible = recombinePrism;
+    targetCardGroup.visible = recombinePrism;
+
+    // Reset recombination ray visibilities cleanly each frame
+    prism2MonoInternalRay.visible = false;
+    prism2MonoExitRay.visible = false;
+    prism2MonoBounceRay.visible = false;
+    prism2EntryDot.visible = false;
+    prism2EntryGlow.visible = false;
+    prism2ExitDot.visible = false;
+    prism2ExitGlow.visible = false;
+    recombinedWhiteRay.visible = false;
+    whitePrism2InternalFanMesh.visible = false;
+    whitePrism2ExitFanMesh.visible = false;
+    targetHitSpotCore.visible = false;
+    targetHitSpotGlow.visible = false;
+    for (let i = 0; i < whitePrism2InternalRays.length; i += 1) {
+      whitePrism2InternalRays[i].visible = false;
+      whitePrism2ExitRays[i].visible = false;
+    }
+
+    // Parallel-to-base indicator
+    minDevGroup.visible = isParallelToBase;
+    if (isParallelToBase) {
+      updateMinDevParallelIndicator(geom, axisY, refRay.exitX);
+    }
 
     let hudI2Text = '—';
     let hudDevText = '—';
@@ -1368,8 +2286,12 @@ const triangularPrismExperiment = {
     let hudNote = '';
     let isAnyTIR = false;
     let activeDevDeg = null;
+    let isRecombinedWhite = false;
+    let isRecombinedMono = false;
+    let recombinedSpot = null;
 
     const screenHits = [];
+    const cardHits = [];
 
     if (!isWhite) {
       // ── Monochromatic Mode ──
@@ -1392,6 +2314,7 @@ const triangularPrismExperiment = {
       undeviatedLine.visible = false;
       backExtLine.visible = false;
       r1Arc.visible = false;
+      r2Arc.visible = false;
       i2Arc.visible = false;
       deltaArc.visible = false;
       if (i2Label) i2Label.visible = false;
@@ -1422,15 +2345,32 @@ const triangularPrismExperiment = {
         internalRay.setEndpoints(
           _tmpV1.set(geom.entryX, axisY, geom.entryZ),
           _tmpV2.set(refRay.exitX, axisY, refRay.exitZ),
-          0.92,
+          0.94,
           hex
         );
 
-        // r1 arc inside left face
+        // r1 arc inside left face (emerald when strictly parallel to base!)
         const leftInAngle = Math.atan2(-geom.nLeftZ, -geom.nLeftX);
         const intAngle = Math.atan2(refRay.dIntZ, refRay.dIntX);
         r1Arc.visible = true;
-        updateArcXZ(r1Arc, geom.entryX, axisY + 0.03, geom.entryZ, 0.56, leftInAngle, intAngle, 0x38bdf8);
+        updateArcXZ(
+          r1Arc,
+          geom.entryX,
+          axisY + 0.03,
+          geom.entryZ,
+          0.56,
+          leftInAngle,
+          intAngle,
+          isParallelToBase ? 0x34d399 : 0x38bdf8
+        );
+
+        // Matching r2 arc inside right face when strictly parallel to base (r1 = r2 = A/2)
+        if (isParallelToBase) {
+          const rightInAngle = Math.atan2(-geom.nRightZ, -geom.nRightX);
+          const intBackAngle = Math.atan2(-refRay.dIntZ, -refRay.dIntX);
+          r2Arc.visible = true;
+          updateArcXZ(r2Arc, refRay.exitX, axisY + 0.03, refRay.exitZ, 0.56, rightInAngle, intBackAngle, 0x34d399);
+        }
 
         exitDot.visible = true;
         exitGlow.visible = true;
@@ -1508,108 +2448,213 @@ const triangularPrismExperiment = {
           );
           i2Label.visible = true;
         } else {
-          // Standard emergent beam intersecting curved screen arc
-          const sHit = intersectViewingScreen(refRay.exitX, refRay.exitZ, refRay.dExitX, refRay.dExitZ);
-          const rayLen = sHit.hit ? sHit.t : EMERGENT_LEN;
-          const endX = refRay.exitX + refRay.dExitX * rayLen;
-          const endZ = refRay.exitZ + refRay.dExitZ * rayLen;
-
-          emergentRay.setEndpoints(
-            _tmpV1.set(refRay.exitX, axisY, refRay.exitZ),
-            _tmpV2.set(endX, axisY, endZ),
-            1.0,
-            hex
-          );
-          if (sHit.hit) {
-            screenHits.push({ screenHit: sHit, rgb: monoRgb, bandWidthPx: 14 });
-          }
-
           const i2DegVal = radToDeg(refRay.i2 ?? 0);
           activeDevDeg = radToDeg(refRay.deviation ?? 0);
           hudI2Text = `${i2DegVal.toFixed(1)}°`;
           hudDevText = `${activeDevDeg.toFixed(1)}°`;
 
-          // i2 arc at exit face
-          if (refRay.hitFace === 'right') {
-            const rightOutAngle = Math.atan2(geom.nRightZ, geom.nRightX);
-            const exitAngle = Math.atan2(refRay.dExitZ, refRay.dExitX);
-            i2Arc.visible = true;
-            updateArcXZ(i2Arc, refRay.exitX, axisY + 0.03, refRay.exitZ, 0.85, rightOutAngle, exitAngle, 0x34d399);
-            const i2Mid = rightOutAngle + shortestAngleDelta(rightOutAngle, exitAngle) / 2;
-            i2Label = updateSpriteLabel(
-              root,
-              i2Label,
-              `i₂ = ${i2DegVal.toFixed(1)}°`,
-              {
-                fontSize: 28,
-                color: '#a7f3d0',
-                bg: 'rgba(15, 23, 42, 0.88)',
-                borderColor: 'rgba(52, 211, 153, 0.5)',
-                paddingX: 10,
-                paddingY: 5,
-                scale: 0.0094,
-              },
-              new THREE.Vector3(
-                refRay.exitX + Math.cos(i2Mid) * 1.4,
-                axisY + 0.06,
-                refRay.exitZ + Math.sin(i2Mid) * 1.4
-              )
+          if (recombinePrism && geom2) {
+            // Trace monochromatic ray from Prism 1 into inverted Prism 2 -> vertical target card!
+            const r2 = traceSecondPrismRay(
+              refRay.exitX,
+              refRay.exitZ,
+              refRay.dExitX,
+              refRay.dExitZ,
+              n1,
+              n2,
+              geom2
             );
-            i2Label.visible = true;
-          }
 
-          // Undeviated incident dashed extension & backward emergent dashed extension -> exact δ vertex!
-          const det = -dIncX * refRay.dExitZ + dIncZ * refRay.dExitX;
-          if (Math.abs(det) > 0.04) {
-            const rhsX = refRay.exitX - geom.entryX;
-            const rhsZ = refRay.exitZ - geom.entryZ;
-            const tInc = (-rhsX * refRay.dExitZ + rhsZ * refRay.dExitX) / det;
-            const vx = geom.entryX + dIncX * tInc;
-            const vz = geom.entryZ + dIncZ * tInc;
+            // Subtle dashed original incident line so parallel exit (δ_net = 0°) is unmistakable
+            undeviatedLine.visible = true;
+            undeviatedLine.setEndpoints(
+              _tmpV1.set(geom.entryX, axisY + 0.015, geom.entryZ),
+              _tmpV2.set(geom.entryX + dIncX * 10.5, axisY + 0.015, geom.entryZ + dIncZ * 10.5),
+              0x94a3b8,
+              0.42
+            );
 
-            // Keep vertex within sensible schematic bounds
-            if (Math.hypot(vx, vz) < 8.5) {
-              undeviatedLine.visible = true;
-              undeviatedLine.setEndpoints(
-                _tmpV1.set(geom.entryX, axisY + 0.02, geom.entryZ),
-                _tmpV2.set(vx + dIncX * 2.4, axisY + 0.02, vz + dIncZ * 2.4),
-                0xfbbf24,
-                0.76
+            if (r2.hit) {
+              emergentRay.setEndpoints(
+                _tmpV1.set(refRay.exitX, axisY, refRay.exitZ),
+                _tmpV2.set(r2.inX, axisY, r2.inZ),
+                1.0,
+                hex
               );
+              prism2EntryDot.visible = true;
+              prism2EntryGlow.visible = true;
+              prism2EntryDot.position.set(r2.inX, axisY, r2.inZ);
+              prism2EntryGlow.position.set(r2.inX, axisY, r2.inZ);
+              prism2EntryGlow.material.color.set(hex);
 
-              backExtLine.visible = true;
-              backExtLine.setEndpoints(
-                _tmpV1.set(refRay.exitX, axisY + 0.02, refRay.exitZ),
-                _tmpV2.set(vx - refRay.dExitX * 0.65, axisY + 0.02, vz - refRay.dExitZ * 0.65),
-                0x38bdf8,
-                0.68
+              if (r2.tirAtEntry) {
+                prism2MonoBounceRay.setEndpoints(
+                  _tmpV1.set(r2.inX, axisY, r2.inZ),
+                  _tmpV2.set(r2.inX + r2.dReflX * 2.8, axisY, r2.inZ + r2.dReflZ * 2.8),
+                  0.9,
+                  hex
+                );
+              } else {
+                prism2MonoInternalRay.setEndpoints(
+                  _tmpV1.set(r2.inX, axisY, r2.inZ),
+                  _tmpV2.set(r2.outX, axisY, r2.outZ),
+                  0.94,
+                  hex
+                );
+                prism2ExitDot.visible = true;
+                prism2ExitGlow.visible = true;
+                prism2ExitDot.position.set(r2.outX, axisY, r2.outZ);
+                prism2ExitGlow.position.set(r2.outX, axisY, r2.outZ);
+                prism2ExitGlow.material.color.set(hex);
+
+                if (r2.tirAtExit) {
+                  const bx = r2.bounceHit && r2.bounceHit.face !== 'none' ? r2.bounceHit.x : r2.outX + (r2.dBounceX || 0) * 2.2;
+                  const bz = r2.bounceHit && r2.bounceHit.face !== 'none' ? r2.bounceHit.z : r2.outZ + (r2.dBounceZ || 0) * 2.2;
+                  prism2MonoBounceRay.setEndpoints(
+                    _tmpV1.set(r2.outX, axisY, r2.outZ),
+                    _tmpV2.set(bx, axisY, bz),
+                    0.88,
+                    hex
+                  );
+                } else {
+                  const hitsCardPlane = r2.dExitX > 1e-4 && cardFaceX > r2.outX;
+                  const tCard = hitsCardPlane ? (cardFaceX - r2.outX) / r2.dExitX : EMERGENT_LEN;
+                  const end2X = r2.outX + r2.dExitX * clamp(tCard, 0.2, 10.5);
+                  const end2Z = r2.outZ + r2.dExitZ * clamp(tCard, 0.2, 10.5);
+
+                  prism2MonoExitRay.setEndpoints(
+                    _tmpV1.set(r2.outX, axisY, r2.outZ),
+                    _tmpV2.set(end2X, axisY, end2Z),
+                    1.0,
+                    hex
+                  );
+
+                  if (r2.enterFace === 'left' && r2.exitFace === 'right') {
+                    isRecombinedMono = true;
+                  }
+
+                  if (hitsCardPlane && Math.abs(end2Z - cardZ) <= CARD_WIDTH / 2) {
+                    const u = 0.5 + (end2Z - cardZ) / CARD_WIDTH;
+                    cardHits.push({ u, rgb: monoRgb });
+                    targetHitSpotCore.visible = true;
+                    targetHitSpotGlow.visible = true;
+                    targetHitSpotCore.position.set(cardFaceX - 0.01, axisY, end2Z);
+                    targetHitSpotGlow.position.set(cardFaceX - 0.01, axisY, end2Z);
+                    targetHitSpotCore.material.color.set(0xffffff);
+                    targetHitSpotGlow.material.color.set(hex);
+                  }
+                }
+              }
+            } else {
+              // Missed Prism 2 — continue ray cleanly
+              const endX = refRay.exitX + refRay.dExitX * EMERGENT_LEN;
+              const endZ = refRay.exitZ + refRay.dExitZ * EMERGENT_LEN;
+              emergentRay.setEndpoints(
+                _tmpV1.set(refRay.exitX, axisY, refRay.exitZ),
+                _tmpV2.set(endX, axisY, endZ),
+                1.0,
+                hex
               );
+            }
+          } else {
+            // Standard single-prism mode: emergent beam intersecting curved viewing screen arc
+            const sHit = intersectViewingScreen(refRay.exitX, refRay.exitZ, refRay.dExitX, refRay.dExitZ);
+            const rayLen = sHit.hit ? sHit.t : EMERGENT_LEN;
+            const endX = refRay.exitX + refRay.dExitX * rayLen;
+            const endZ = refRay.exitZ + refRay.dExitZ * rayLen;
 
-              const aInc = Math.atan2(dIncZ, dIncX);
-              let aExt = Math.atan2(refRay.dExitZ, refRay.dExitX);
-              while (aExt - aInc > Math.PI) aExt -= Math.PI * 2;
-              while (aExt - aInc < -Math.PI) aExt += Math.PI * 2;
+            emergentRay.setEndpoints(
+              _tmpV1.set(refRay.exitX, axisY, refRay.exitZ),
+              _tmpV2.set(endX, axisY, endZ),
+              1.0,
+              hex
+            );
+            if (sHit.hit) {
+              screenHits.push({ screenHit: sHit, rgb: monoRgb, bandWidthPx: 14 });
+            }
 
-              deltaArc.visible = true;
-              updateArcXZ(deltaArc, vx, axisY + 0.04, vz, 1.05, aInc, aExt, 0xfbbf24);
-
-              const dMid = (aInc + aExt) / 2;
-              deltaLabel = updateSpriteLabel(
+            // i2 arc at exit face
+            if (refRay.hitFace === 'right') {
+              const rightOutAngle = Math.atan2(geom.nRightZ, geom.nRightX);
+              const exitAngle = Math.atan2(refRay.dExitZ, refRay.dExitX);
+              i2Arc.visible = true;
+              updateArcXZ(i2Arc, refRay.exitX, axisY + 0.03, refRay.exitZ, 0.85, rightOutAngle, exitAngle, 0x34d399);
+              const i2Mid = rightOutAngle + shortestAngleDelta(rightOutAngle, exitAngle) / 2;
+              i2Label = updateSpriteLabel(
                 root,
-                deltaLabel,
-                `δ = ${activeDevDeg.toFixed(1)}°`,
+                i2Label,
+                `i₂ = ${i2DegVal.toFixed(1)}°`,
                 {
-                  fontSize: 30,
-                  color: '#fde68a',
-                  bg: 'rgba(15, 23, 42, 0.9)',
-                  borderColor: 'rgba(251, 191, 36, 0.62)',
-                  paddingX: 11,
-                  paddingY: 6,
-                  scale: 0.0098,
+                  fontSize: 28,
+                  color: '#a7f3d0',
+                  bg: 'rgba(15, 23, 42, 0.88)',
+                  borderColor: 'rgba(52, 211, 153, 0.5)',
+                  paddingX: 10,
+                  paddingY: 5,
+                  scale: 0.0094,
                 },
-                new THREE.Vector3(vx + Math.cos(dMid) * 1.65, axisY + 0.08, vz + Math.sin(dMid) * 1.65)
+                new THREE.Vector3(
+                  refRay.exitX + Math.cos(i2Mid) * 1.4,
+                  axisY + 0.06,
+                  refRay.exitZ + Math.sin(i2Mid) * 1.4
+                )
               );
-              deltaLabel.visible = true;
+              i2Label.visible = true;
+            }
+
+            // Undeviated incident dashed extension & backward emergent dashed extension -> exact δ vertex!
+            const det = -dIncX * refRay.dExitZ + dIncZ * refRay.dExitX;
+            if (Math.abs(det) > 0.04) {
+              const rhsX = refRay.exitX - geom.entryX;
+              const rhsZ = refRay.exitZ - geom.entryZ;
+              const tInc = (-rhsX * refRay.dExitZ + rhsZ * refRay.dExitX) / det;
+              const vx = geom.entryX + dIncX * tInc;
+              const vz = geom.entryZ + dIncZ * tInc;
+
+              // Keep vertex within sensible schematic bounds
+              if (Math.hypot(vx, vz) < 8.5) {
+                undeviatedLine.visible = true;
+                undeviatedLine.setEndpoints(
+                  _tmpV1.set(geom.entryX, axisY + 0.02, geom.entryZ),
+                  _tmpV2.set(vx + dIncX * 2.4, axisY + 0.02, vz + dIncZ * 2.4),
+                  0xfbbf24,
+                  0.76
+                );
+
+                backExtLine.visible = true;
+                backExtLine.setEndpoints(
+                  _tmpV1.set(refRay.exitX, axisY + 0.02, refRay.exitZ),
+                  _tmpV2.set(vx - refRay.dExitX * 0.65, axisY + 0.02, vz - refRay.dExitZ * 0.65),
+                  0x38bdf8,
+                  0.68
+                );
+
+                const aInc = Math.atan2(dIncZ, dIncX);
+                let aExt = Math.atan2(refRay.dExitZ, refRay.dExitX);
+                while (aExt - aInc > Math.PI) aExt -= Math.PI * 2;
+                while (aExt - aInc < -Math.PI) aExt += Math.PI * 2;
+
+                deltaArc.visible = true;
+                updateArcXZ(deltaArc, vx, axisY + 0.04, vz, 1.05, aInc, aExt, 0xfbbf24);
+
+                const dMid = (aInc + aExt) / 2;
+                deltaLabel = updateSpriteLabel(
+                  root,
+                  deltaLabel,
+                  `δ = ${activeDevDeg.toFixed(1)}°`,
+                  {
+                    fontSize: 30,
+                    color: '#fde68a',
+                    bg: 'rgba(15, 23, 42, 0.9)',
+                    borderColor: 'rgba(251, 191, 36, 0.62)',
+                    paddingX: 11,
+                    paddingY: 6,
+                    scale: 0.0098,
+                  },
+                  new THREE.Vector3(vx + Math.cos(dMid) * 1.65, axisY + 0.08, vz + Math.sin(dMid) * 1.65)
+                );
+                deltaLabel.visible = true;
+              }
             }
           }
         }
@@ -1625,6 +2670,7 @@ const triangularPrismExperiment = {
 
       // Hide mono-only annotations that would clutter the rainbow spectrum
       r1Arc.visible = false;
+      r2Arc.visible = false;
       i2Arc.visible = false;
       deltaArc.visible = false;
       backExtLine.visible = false;
@@ -1634,17 +2680,24 @@ const triangularPrismExperiment = {
       exitDot.visible = false;
       exitGlow.visible = false;
 
-      // Show subtle dashed undeviated white beam direction for visual dispersion reference
+      // Show subtle dashed undeviated white beam direction for visual dispersion / parallel-recombination reference
       undeviatedLine.visible = true;
       undeviatedLine.setEndpoints(
         _tmpV1.set(geom.entryX, axisY + 0.01, geom.entryZ),
-        _tmpV2.set(geom.entryX + dIncX * 8.0, axisY + 0.01, geom.entryZ + dIncZ * 8.0),
+        _tmpV2.set(
+          geom.entryX + dIncX * (recombinePrism ? 10.5 : 8.0),
+          axisY + 0.01,
+          geom.entryZ + dIncZ * (recombinePrism ? 10.5 : 8.0)
+        ),
         0x94a3b8,
         0.38
       );
 
       const internalPairs = [];
       const externalPairs = [];
+      const p2InternalPairs = [];
+      const p2ExitPairs = [];
+      const nonRecombinedExitRays = [];
       let minValidDev = Infinity;
       let maxValidDev = -Infinity;
       let exitedCount = 0;
@@ -1652,6 +2705,12 @@ const triangularPrismExperiment = {
       let midRightExitX = 0;
       let midRightExitZ = 0;
       let midRightCount = 0;
+
+      let recombCount = 0;
+      let recombOutXSum = 0;
+      let recombOutZSum = 0;
+      let recombEndXSum = 0;
+      let recombEndZSum = 0;
 
       for (let idx = 0; idx < whiteSpectralSamples.length; idx += 1) {
         const s = whiteSpectralSamples[idx];
@@ -1715,32 +2774,163 @@ const triangularPrismExperiment = {
         if (devD < minValidDev) minValidDev = devD;
         if (devD > maxValidDev) maxValidDev = devD;
 
-        const sHit = intersectViewingScreen(r.exitX, r.exitZ, r.dExitX, r.dExitZ);
-        const rayLen = sHit.hit ? sHit.t : EMERGENT_LEN;
-        const endX = r.exitX + r.dExitX * rayLen;
-        const endZ = r.exitZ + r.dExitZ * rayLen;
+        if (recombinePrism && geom2) {
+          // Trace each dispersed wavelength cleanly from Prism 1 -> inverted Prism 2 -> target card!
+          const r2 = traceSecondPrismRay(r.exitX, r.exitZ, r.dExitX, r.dExitZ, n1, nEff, geom2);
+          if (!r2.hit) {
+            const rayLen = r.dExitX > 1e-4 && cardFaceX > r.exitX
+              ? clamp((cardFaceX - r.exitX) / r.dExitX, 0.5, EMERGENT_LEN)
+              : EMERGENT_LEN;
+            const endX = r.exitX + r.dExitX * rayLen;
+            const endZ = r.exitZ + r.dExitZ * rayLen;
+            extRay.setEndpoints(
+              _tmpV1.set(r.exitX, axisY, r.exitZ),
+              _tmpV2.set(endX, axisY, endZ),
+              0.82,
+              s.rgb.hex
+            );
+            continue;
+          }
 
-        extRay.setEndpoints(
-          _tmpV1.set(r.exitX, axisY, r.exitZ),
-          _tmpV2.set(endX, axisY, endZ),
-          0.88,
-          s.rgb.hex
-        );
-        externalPairs.push({
-          x1: r.exitX,
-          z1: r.exitZ,
-          x2: endX,
-          z2: endZ,
-          rgb: s.rgb,
-        });
+          // Air-gap rainbow segment between Prism 1 exit face and Prism 2 entry face
+          extRay.setEndpoints(
+            _tmpV1.set(r.exitX, axisY, r.exitZ),
+            _tmpV2.set(r2.inX, axisY, r2.inZ),
+            0.9,
+            s.rgb.hex
+          );
+          externalPairs.push({
+            x1: r.exitX,
+            z1: r.exitZ,
+            x2: r2.inX,
+            z2: r2.inZ,
+            rgb: s.rgb,
+          });
 
-        if (sHit.hit) {
-          screenHits.push({ screenHit: sHit, rgb: s.rgb, bandWidthPx: 28 });
+          if (r2.tirAtEntry) continue;
+
+          // Symmetrical internal spectral ray inside Prism 2
+          whitePrism2InternalRays[idx].setEndpoints(
+            _tmpV1.set(r2.inX, axisY, r2.inZ),
+            _tmpV2.set(r2.outX, axisY, r2.outZ),
+            0.78,
+            s.rgb.hex
+          );
+          p2InternalPairs.push({
+            x1: r2.inX,
+            z1: r2.inZ,
+            x2: r2.outX,
+            z2: r2.outZ,
+            rgb: s.rgb,
+          });
+
+          if (r2.tirAtExit) continue;
+
+          const hitsCardPlane = r2.dExitX > 1e-4 && cardFaceX > r2.outX;
+          const tCard = hitsCardPlane ? (cardFaceX - r2.outX) / r2.dExitX : EMERGENT_LEN;
+          const end2X = r2.outX + r2.dExitX * clamp(tCard, 0.25, 10.5);
+          const end2Z = r2.outZ + r2.dExitZ * clamp(tCard, 0.25, 10.5);
+
+          if (r2.enterFace === 'left' && r2.exitFace === 'right') {
+            recombCount += 1;
+            recombOutXSum += r2.outX;
+            recombOutZSum += r2.outZ;
+            recombEndXSum += end2X;
+            recombEndZSum += end2Z;
+            p2ExitPairs.push({
+              idx,
+              x1: r2.outX,
+              z1: r2.outZ,
+              x2: end2X,
+              z2: end2Z,
+              rgb: s.rgb,
+            });
+          } else {
+            nonRecombinedExitRays.push({ idx, r2, end2X, end2Z, rgb: s.rgb });
+          }
+
+          if (hitsCardPlane && Math.abs(end2Z - cardZ) <= CARD_WIDTH / 2) {
+            cardHits.push({ u: 0.5 + (end2Z - cardZ) / CARD_WIDTH, rgb: s.rgb });
+          }
+        } else {
+          // Standard single-prism dispersion onto curved viewing screen
+          const sHit = intersectViewingScreen(r.exitX, r.exitZ, r.dExitX, r.dExitZ);
+          const rayLen = sHit.hit ? sHit.t : EMERGENT_LEN;
+          const endX = r.exitX + r.dExitX * rayLen;
+          const endZ = r.exitZ + r.dExitZ * rayLen;
+
+          extRay.setEndpoints(
+            _tmpV1.set(r.exitX, axisY, r.exitZ),
+            _tmpV2.set(endX, axisY, endZ),
+            0.88,
+            s.rgb.hex
+          );
+          externalPairs.push({
+            x1: r.exitX,
+            z1: r.exitZ,
+            x2: endX,
+            z2: endZ,
+            rgb: s.rgb,
+          });
+
+          if (sHit.hit) {
+            screenHits.push({ screenHit: sHit, rgb: s.rgb, bandWidthPx: 28 });
+          }
         }
       }
 
       updateSpectralFanMesh(whiteInternalFanMesh, internalPairs, axisY, 0.34);
-      updateSpectralFanMesh(whiteExternalFanMesh, externalPairs, axisY, 0.44);
+      updateSpectralFanMesh(whiteExternalFanMesh, externalPairs, axisY, recombinePrism ? 0.52 : 0.44);
+
+      if (recombinePrism) {
+        updateSpectralFanMesh(whitePrism2InternalFanMesh, p2InternalPairs, axisY, 0.38);
+
+        for (const item of nonRecombinedExitRays) {
+          whitePrism2ExitRays[item.idx].setEndpoints(
+            _tmpV1.set(item.r2.outX, axisY, item.r2.outZ),
+            _tmpV2.set(item.end2X, axisY, item.end2Z),
+            0.8,
+            item.rgb.hex
+          );
+        }
+
+        if (recombCount >= Math.ceil(SPECTRAL_COUNT * 0.45)) {
+          isRecombinedWhite = true;
+          const avgOutX = recombOutXSum / recombCount;
+          const avgOutZ = recombOutZSum / recombCount;
+          const avgEndX = recombEndXSum / recombCount;
+          const avgEndZ = recombEndZSum / recombCount;
+
+          // Subtle additive spectral convergence glow + crisp pure-WHITE recombined beam!
+          updateSpectralFanMesh(whitePrism2ExitFanMesh, p2ExitPairs, axisY, 0.2);
+          recombinedWhiteRay.setEndpoints(
+            _tmpV1.set(avgOutX, axisY, avgOutZ),
+            _tmpV2.set(avgEndX, axisY, avgEndZ),
+            1.0,
+            0xffffff
+          );
+
+          if (Math.abs(avgEndZ - cardZ) <= CARD_WIDTH / 2) {
+            recombinedSpot = { u: 0.5 + (avgEndZ - cardZ) / CARD_WIDTH };
+            targetHitSpotCore.visible = true;
+            targetHitSpotGlow.visible = true;
+            targetHitSpotCore.position.set(cardFaceX - 0.01, axisY, avgEndZ);
+            targetHitSpotGlow.position.set(cardFaceX - 0.01, axisY, avgEndZ);
+            targetHitSpotCore.material.color.set(0xffffff);
+            targetHitSpotGlow.material.color.set(0xf8fafc);
+          }
+        } else if (p2ExitPairs.length > 0) {
+          updateSpectralFanMesh(whitePrism2ExitFanMesh, p2ExitPairs, axisY, 0.42);
+          for (const p of p2ExitPairs) {
+            whitePrism2ExitRays[p.idx].setEndpoints(
+              _tmpV1.set(p.x1, axisY, p.z1),
+              _tmpV2.set(p.x2, axisY, p.z2),
+              0.85,
+              p.rgb.hex
+            );
+          }
+        }
+      }
 
       if (midRightCount > 0) {
         const mx = midRightExitX / midRightCount;
@@ -1774,8 +2964,43 @@ const triangularPrismExperiment = {
       }
     }
 
-    // Paint live rainbow / laser strip onto curved screen arc
-    paintViewingScreen(screenHits, isWhite);
+    // Paint either the curved spectrometer screen OR the vertical white target card
+    if (recombinePrism) {
+      paintTargetCard(cardHits, isWhite, recombinedSpot, monoRgb, wavelength);
+      const cardLabelText = isWhite
+        ? isRecombinedWhite
+          ? 'Newton Recombined White Beam!'
+          : 'White Target Card'
+        : isRecombinedMono
+          ? 'Parallel Emergent Beam (δ_net = 0°)'
+          : 'White Target Card';
+      targetCardLabel = updateSpriteLabel(
+        recombineGroup,
+        targetCardLabel,
+        cardLabelText,
+        {
+          fontSize: 28,
+          color: isRecombinedWhite ? '#ffffff' : isRecombinedMono ? '#a7f3d0' : '#e2e8f0',
+          bg: isRecombinedWhite
+            ? 'rgba(15, 23, 42, 0.92)'
+            : isRecombinedMono
+              ? 'rgba(6, 78, 59, 0.88)'
+              : 'rgba(15, 23, 42, 0.85)',
+          borderColor: isRecombinedWhite
+            ? 'rgba(248, 250, 252, 0.85)'
+            : isRecombinedMono
+              ? 'rgba(52, 211, 153, 0.7)'
+              : 'rgba(148, 163, 184, 0.5)',
+          paddingX: 12,
+          paddingY: 6,
+          scale: 0.0096,
+        },
+        new THREE.Vector3(cardX - 0.15, axisY + 0.52, cardZ - CARD_WIDTH / 2 - 0.52)
+      );
+      targetCardLabel.visible = true;
+    } else {
+      paintViewingScreen(screenHits, isWhite);
+    }
 
     // ─── HUD Badge & Note ────────────────────────────────────────────
     const nearMinDev =
@@ -1784,42 +3009,75 @@ const triangularPrismExperiment = {
     if (isAnyTIR) {
       hudBadge = { text: 'TIR at Exit Face', tone: 'alert' };
       hudNote =
+        lastSnapBlockedMsg ||
         'Total Internal Reflection inside the prism: angle r₂ exceeds the critical angle θc = arcsin(n₀/n_g).';
-    } else if (nearMinDev) {
-      hudBadge = { text: 'Near Min Deviation!', tone: 'good' };
-      hudNote = `Symmetrical path inside prism (i₁ ≈ i₂ ≈ ${iMinDeg.toFixed(1)}°, r₁ ≈ r₂ ≈ ${(apexAngle / 2).toFixed(1)}°) — ray travels parallel to the base.`;
+    } else if (recombinePrism && isRecombinedWhite) {
+      hudBadge = {
+        text: isParallelToBase ? 'Min Dev + Recombined White!' : 'Newton Recombined White!',
+        tone: 'good',
+      };
+      hudNote =
+        lastSnapBlockedMsg ||
+        `Newton's 2-prism experiment: inverted Prism 2 produces an equal and opposite deviation (−δ) for every wavelength, recombining the dispersed spectrum back into a parallel white beam (δ_net = 0°)!`;
+    } else if (recombinePrism && isRecombinedMono) {
+      hudBadge = {
+        text: isParallelToBase ? 'Min Dev + Parallel Shift (δ_net = 0°)' : 'Parallel Exit (δ_net = 0°)',
+        tone: 'good',
+      };
+      hudNote =
+        lastSnapBlockedMsg ||
+        `Two identical opposed prisms act like a parallel-sided glass slab: the emergent ray is strictly parallel to the incident beam (δ_net = 0°) with a pure lateral shift.`;
+    } else if (isParallelToBase || nearMinDev) {
+      hudBadge = { text: isParallelToBase ? 'Exact Min Deviation (δ_min)' : 'Near Min Deviation!', tone: 'good' };
+      hudNote =
+        lastSnapBlockedMsg ||
+        `Symmetrical path inside prism: i₁ = i₂ = ${iMinDeg.toFixed(1)}°, r₁ = r₂ = A/2 = ${(apexAngle / 2).toFixed(1)}° — internal ray runs strictly parallel to the prism base.`;
     } else if (isWhite) {
       hudBadge = { text: 'Dispersion Spectrum', tone: 'warn' };
       hudNote =
+        lastSnapBlockedMsg ||
         'Cauchy dispersion bends violet (390 nm, higher n) more than red (690 nm, lower n), fanning white light into a rainbow across the screen.';
     } else {
       hudBadge = { text: 'Refracting', tone: 'info' };
-      if (dMinDeg !== null) {
-        hudNote = `Try setting i₁ ≈ ${iMinDeg.toFixed(1)}° to hit minimum deviation δ_min = ${dMinDeg.toFixed(1)}°.`;
+      if (lastSnapBlockedMsg) {
+        hudNote = lastSnapBlockedMsg;
+      } else if (dMinDeg !== null) {
+        hudNote = `Try toggling "Snap to Minimum Deviation" (i₁ = ${iMinDeg.toFixed(1)}°) to hit δ_min = ${dMinDeg.toFixed(1)}°.`;
       }
     }
 
+    const hudMetrics = [
+      { label: 'Apex A', value: `${Math.round(apexAngle)}°` },
+      { label: 'i₁', value: `${i1Deg.toFixed(1)}°` },
+      { label: recombinePrism ? 'i₂ (Prism 1)' : 'i₂', value: hudI2Text, tone: isAnyTIR ? 'alert' : 'accent' },
+      { label: recombinePrism ? 'P1 Dev δ₁' : 'Deviation δ', value: hudDevText, tone: nearMinDev ? 'good' : '' },
+      {
+        label: 'Min δ_min',
+        value: dMinDeg !== null ? `${dMinDeg.toFixed(1)}°` : '—',
+        tone: isParallelToBase || nearMinDev ? 'good' : 'accent',
+      },
+      recombinePrism
+        ? {
+            label: 'Net δ_net',
+            value: isRecombinedWhite || isRecombinedMono ? '0.0° (Parallel)' : '—',
+            tone: isRecombinedWhite || isRecombinedMono ? 'good' : '',
+          }
+        : {
+            label: 'Angular Spread',
+            value: isWhite ? hudSpreadText : '— (mono)',
+            tone: isWhite && hudSpreadText !== '—' ? 'accent' : '',
+          },
+    ];
+
     uiBridge?.setHUD({
-      formulaLatex:
-        '\\delta = i_1 + i_2 - A, \\quad n = \\frac{\\sin\\!\\left(\\frac{A + \\delta_{\\min}}{2}\\right)}{\\sin(A/2)}',
-      formulaText: 'δ = i₁ + i₂ − A,  n = sin((A + δ_min)/2) / sin(A/2)',
+      formulaLatex: recombinePrism
+        ? '\\delta_1 = i_1 + i_2 - A, \\quad \\delta_{\\text{net}} = \\delta_1 - \\delta_2 = 0^\\circ'
+        : '\\delta = i_1 + i_2 - A, \\quad n = \\frac{\\sin\\!\\left(\\frac{A + \\delta_{\\min}}{2}\\right)}{\\sin(A/2)}',
+      formulaText: recombinePrism
+        ? 'δ₁ = i₁ + i₂ − A,  δ_net = δ₁ − δ₂ = 0° (Parallel Recombination)'
+        : 'δ = i₁ + i₂ − A,  n = sin((A + δ_min)/2) / sin(A/2)',
       badge: hudBadge,
-      metrics: [
-        { label: 'Apex A', value: `${Math.round(apexAngle)}°` },
-        { label: 'i₁', value: `${Math.round(i1Deg)}°` },
-        { label: 'i₂', value: hudI2Text, tone: isAnyTIR ? 'alert' : 'accent' },
-        { label: 'Deviation δ', value: hudDevText, tone: nearMinDev ? 'good' : '' },
-        {
-          label: 'Min δ_min',
-          value: dMinDeg !== null ? `${dMinDeg.toFixed(1)}°` : '—',
-          tone: nearMinDev ? 'good' : 'accent',
-        },
-        {
-          label: 'Angular Spread',
-          value: isWhite ? hudSpreadText : '— (mono)',
-          tone: isWhite && hudSpreadText !== '—' ? 'accent' : '',
-        },
-      ],
+      metrics: hudMetrics,
       note: hudNote,
     });
 
@@ -1943,6 +3201,13 @@ const triangularPrismExperiment = {
     stageEdgesMat = null;
     currentApexDeg = null;
 
+    prism2Group = null;
+    prism2Mesh = null;
+    prism2Edges = null;
+    stage2Mesh = null;
+    stage2Edges = null;
+    currentApex2Deg = null;
+
     mediumGroup = null;
     mediumPadMat = null;
     mediumBorderMat = null;
@@ -1964,6 +3229,7 @@ const triangularPrismExperiment = {
 
     i1Arc = null;
     r1Arc = null;
+    r2Arc = null;
     i2Arc = null;
     deltaArc = null;
     apexArc = null;
@@ -1971,6 +3237,13 @@ const triangularPrismExperiment = {
     i2Label = null;
     deltaLabel = null;
     apexLabel = null;
+
+    minDevGroup = null;
+    minDevInternalLine = null;
+    minDevBaseLine = null;
+    minDevPerpLine = null;
+    minDevChevrons = null;
+    minDevLabel = null;
 
     entryDot = null;
     entryGlow = null;
@@ -1990,6 +3263,37 @@ const triangularPrismExperiment = {
     screenCanvas = null;
     screenCtx = null;
     screenTexture = null;
+
+    recombineGroup = null;
+    prism2MonoInternalRay = null;
+    prism2MonoExitRay = null;
+    prism2MonoBounceRay = null;
+    prism2EntryDot = null;
+    prism2EntryGlow = null;
+    prism2ExitDot = null;
+    prism2ExitGlow = null;
+    whitePrism2InternalRays = [];
+    whitePrism2ExitRays = [];
+    whitePrism2InternalFanMesh = null;
+    whitePrism2ExitFanMesh = null;
+    recombinedWhiteRay = null;
+    prism2Label = null;
+
+    targetCardGroup = null;
+    targetCardCanvas = null;
+    targetCardCtx = null;
+    targetCardTexture = null;
+    targetHitSpotCore = null;
+    targetHitSpotGlow = null;
+    targetCardLabel = null;
+
+    prevSnapMinDev = false;
+    prevSnapApex = null;
+    prevSnapN2 = null;
+    prevSnapN1 = null;
+    prevSnapI1 = null;
+    isApplyingSnap = false;
+    lastSnapBlockedMsg = '';
   },
 };
 

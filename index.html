@@ -96,6 +96,20 @@
           </svg>
           <span>Lab Graph</span>
         </button>
+        <button id="share-link-btn" class="graph-toggle-btn compact-btn" type="button" title="Copy shareable link with current parameters">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+          </svg>
+          <span>Share Link</span>
+        </button>
+        <button id="theme-toggle-btn" class="graph-toggle-btn compact-btn" type="button" title="Switch between Dark Lab and Bright Classroom Projector mode">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+          </svg>
+          <span>Projector</span>
+        </button>
         <span class="bench-chip" title="Optical bench coordinate system">
           <span class="status-dot"></span>
           <span id="bench-chip-text">Bench: -10 to +10 cm</span>
@@ -121,7 +135,13 @@
       <aside id="left-sidebar" class="sidebar sidebar-left" aria-label="Experiments">
         <div class="sidebar-header">
           <span class="section-eyebrow">Experiments</span>
-          <span id="exp-count-badge" class="count-badge">10</span>
+          <span id="exp-count-badge" class="count-badge">24</span>
+        </div>
+        <div class="sidebar-search-wrap">
+          <svg class="sidebar-search-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <circle cx="11" cy="11" r="7" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
+          </svg>
+          <input id="exp-search-input" class="sidebar-search-input" type="search" placeholder="Search experiments…" aria-label="Search experiments" autocomplete="off" />
         </div>
         <nav id="experiment-tabs" class="exp-nav" role="tablist" aria-label="Optics Experiments"></nav>
         <div class="sidebar-footer-note">
@@ -178,6 +198,8 @@
             <div class="graph-actions">
               <button id="graph-record-btn" class="graph-action-btn" type="button" title="Record current data point on graph">+ Point</button>
               <button id="graph-clear-btn" class="graph-action-btn subtle" type="button" title="Clear recorded points" hidden>Clear</button>
+              <button id="graph-csv-btn" class="graph-action-btn subtle" type="button" title="Export graph data as CSV">CSV</button>
+              <button id="graph-png-btn" class="graph-action-btn subtle" type="button" title="Save graph image as PNG">PNG</button>
               <button id="graph-close-btn" class="graph-close-btn" type="button" aria-label="Close graph">×</button>
             </div>
           </div>
@@ -243,6 +265,7 @@
         <div class="theory-subtabs" role="tablist">
           <button id="subtab-theory" class="theory-subtab active" type="button" role="tab" data-tab="theory">Theory &amp; Walkthrough</button>
           <button id="subtab-quiz" class="theory-subtab" type="button" role="tab" data-tab="quiz">Concept Check (T/F)</button>
+          <button id="subtab-calc" class="theory-subtab" type="button" role="tab" data-tab="calc">Calculation Practice</button>
         </div>
         <div id="theory-body" class="theory-body"></div>
       </div>

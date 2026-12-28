@@ -1027,6 +1027,257 @@ button, input {
 .quiz-feedback-tag.ok { color: #6ee7b7; }
 .quiz-feedback-tag.no { color: #fda4af; }
 
+/* ─── Sidebar Search Bar ──────────────────────────────────────────── */
+.sidebar-search-wrap {
+  position: relative;
+  padding: 8px 10px 4px;
+  flex-shrink: 0;
+}
+
+.sidebar-search-icon {
+  position: absolute;
+  left: 19px;
+  top: 50%;
+  transform: translateY(-35%);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.sidebar-search-input {
+  width: 100%;
+  padding: 6px 10px 6px 28px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(6, 10, 18, 0.72);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.sidebar-search-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.16);
+}
+
+.sidebar-empty-msg {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* ─── Numerical Calculation Challenge Cards ───────────────────────── */
+.calc-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.calc-answer-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: rgba(6, 10, 18, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+}
+
+.calc-answer-input {
+  width: 96px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #f8fafc;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.calc-unit {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.calc-check-btn {
+  padding: 6px 13px;
+  border-radius: 7px;
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.18);
+  color: #e0f2fe;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.calc-check-btn:hover {
+  background: rgba(56, 189, 248, 0.28);
+}
+
+.calc-aux-btn {
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(30, 41, 59, 0.65);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.calc-aux-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.calc-solution-box {
+  padding: 9px 11px;
+  border-radius: 7px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.24);
+  font-size: 12px;
+  line-height: 1.5;
+  color: #cbd5e1;
+}
+
+/* Compact topbar buttons hide text on medium viewports to keep header crisp */
+@media (max-width: 1380px) {
+  .compact-btn span {
+    display: none;
+  }
+  .compact-btn {
+    padding: 5px 8px;
+  }
+}
+
+/* ─── Bright Classroom Projector Theme ────────────────────────────── */
+html[data-theme='projector'] {
+  --bg-deep: #edf2f7;
+  --bg-panel: rgba(248, 250, 252, 0.94);
+  --bg-panel-solid: #f8fafc;
+  --bg-card: rgba(241, 245, 249, 0.92);
+  --bg-hover: rgba(2, 132, 199, 0.1);
+  --border: rgba(15, 23, 42, 0.16);
+  --border-strong: rgba(2, 132, 199, 0.55);
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #475569;
+  --accent: #0284c7;
+  --accent-soft: rgba(2, 132, 199, 0.14);
+}
+
+html[data-theme='projector'] .topbar {
+  background: rgba(248, 250, 252, 0.96);
+}
+
+html[data-theme='projector'] .camera-toggle,
+html[data-theme='projector'] .lang-switcher,
+html[data-theme='projector'] .segmented,
+html[data-theme='projector'] .control-input-wrap,
+html[data-theme='projector'] .sidebar-search-input,
+html[data-theme='projector'] .graph-mode-select,
+html[data-theme='projector'] .graph-table-wrap,
+html[data-theme='projector'] .calc-answer-box {
+  background: #ffffff;
+}
+
+html[data-theme='projector'] .exp-tab {
+  background: rgba(255, 255, 255, 0.72);
+}
+
+html[data-theme='projector'] .exp-tab.active {
+  background: linear-gradient(135deg, rgba(2, 132, 199, 0.16), rgba(224, 242, 254, 0.85));
+}
+
+html[data-theme='projector'] .exp-tab-icon,
+html[data-theme='projector'] .reset-btn,
+html[data-theme='projector'] .quick-btn,
+html[data-theme='projector'] .graph-toggle-btn,
+html[data-theme='projector'] .bench-chip,
+html[data-theme='projector'] .graph-close-btn {
+  background: #ffffff;
+  color: #1e293b;
+}
+
+html[data-theme='projector'] .cam-pill.active,
+html[data-theme='projector'] .lang-pill.active,
+html[data-theme='projector'] .seg-btn.active,
+html[data-theme='projector'] .quick-btn.active {
+  background: #0284c7;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+html[data-theme='projector'] .control-label,
+html[data-theme='projector'] .theory-summary,
+html[data-theme='projector'] .theory-list,
+html[data-theme='projector'] .theory-step-content,
+html[data-theme='projector'] .quiz-q-text,
+html[data-theme='projector'] .calc-answer-input,
+html[data-theme='projector'] .calc-solution-box {
+  color: #0f172a;
+}
+
+html[data-theme='projector'] .control-num-input,
+html[data-theme='projector'] .exp-tab.active .exp-tab-sub {
+  color: #0369a1;
+}
+
+html[data-theme='projector'] .hud-card,
+html[data-theme='projector'] .lab-graph-drawer,
+html[data-theme='projector'] .image-preview-card,
+html[data-theme='projector'] .view-badge,
+html[data-theme='projector'] .theory-panel {
+  background: rgba(255, 255, 255, 0.94);
+  color: #0f172a;
+  box-shadow: 0 8px 26px rgba(15, 23, 42, 0.16);
+}
+
+html[data-theme='projector'] .hud-formula,
+html[data-theme='projector'] .hud-formula .katex,
+html[data-theme='projector'] .metric-value,
+html[data-theme='projector'] .theory-eq-math,
+html[data-theme='projector'] .theory-step-content strong {
+  color: #0f172a;
+}
+
+html[data-theme='projector'] .metric-value.accent { color: #0369a1; }
+html[data-theme='projector'] .metric-value.amber { color: #b45309; }
+html[data-theme='projector'] .metric-value.emerald { color: #047857; }
+html[data-theme='projector'] .metric-value.rose { color: #be123c; }
+
+html[data-theme='projector'] .theory-header,
+html[data-theme='projector'] .theory-subtabs,
+html[data-theme='projector'] .theory-eq-card,
+html[data-theme='projector'] .theory-step,
+html[data-theme='projector'] .quiz-card,
+html[data-theme='projector'] .quiz-progress-bar,
+html[data-theme='projector'] .quiz-feedback,
+html[data-theme='projector'] .theory-exp-select {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+html[data-theme='projector'] .theory-subtab.active {
+  color: #0369a1;
+}
+
+html[data-theme='projector'] .theory-tip-item {
+  background: rgba(245, 158, 11, 0.14);
+  color: #92400e;
+}
+
+html[data-theme='projector'] .quiz-tf-btn {
+  background: #ffffff;
+  color: #0f172a;
+}
+
+html[data-theme='projector'] .quiz-verify-hint {
+  color: #0369a1;
+}
+
 /* ─── Theory & Walkthrough Modal Drawer ───────────────────────────── */
 .theory-modal {
   position: fixed;

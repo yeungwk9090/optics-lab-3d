@@ -3,11 +3,164 @@
  * Supports:
  *  - Continuous theoretical curves & dashed asymptote/critical lines
  *  - Live current-state marker dot & crosshair
- *  - Interactive "Record Point" lab data table plotting
+ *  - Interactive "Record Point" lab data table plotting & automatic OLS linear regression
  *  - Optional secondary data table (e.g. ALL diffraction grating maxima angles!)
  *  - Optional tab switch between multiple graph modes (e.g. 1/v vs 1/u and v vs u)
+ *  - Optional CSV data export & PNG graph image export
+ *  - Crisp Dark & Projector theme rendering
  */
 import { translateText } from '../i18n/translations.js';
+
+function computeLinearRegression(points) {
+  const valid = [];
+  for (const pt of points) {
+    if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
+      valid.push(pt);
+    }
+  }
+  const n = valid.length;
+  if (n < 2) return null;
+
+  let sumX = 0;
+  let sumY = 0;
+  for (const pt of valid) {
+    sumX += pt.x;
+    sumY += pt.y;
+  }
+  const meanX = sumX / n;
+  const meanY = sumY / n;
+
+  let sxx = 0;
+  let sxy = 0;
+  let syy = 0;
+  for (const pt of valid) {
+    const dx = pt.x - meanX;
+    const dy = pt.y - meanY;
+    sxx += dx * dx;
+    sxy += dx * dy;
+    syy += dy * dy;
+  }
+  if (sxx < 1e-12) return null;
+
+  const m = sxy / sxx;
+  const c = meanY - m * meanX;
+
+  let r2 = 1;
+  if (syy >= 1e-12) {
+    let ssRes = 0;
+    for (const pt of valid) {
+      const err = pt.y - (m * pt.x + c);
+      ssRes += err * err;
+    }
+    r2 = Math.max(0, Math.min(1, 1 - ssRes / syy));
+  }
+
+  return { m, c, r2, n };
+}
+
+function formatFitCoeff(v) {
+  const clean = Math.abs(v) < 1e-9 ? 0 : v;
+  const abs = Math.abs(clean);
+  if (abs >= 100) return clean.toFixed(1);
+  if (abs >= 10) return clean.toFixed(2);
+  if (abs > 0 && abs < 0.001) return clean.toExponential(1);
+  return clean.toFixed(3);
+}
+
+function formatCsvNum(n) {
+  if (!Number.isFinite(n)) return '';
+  const clean = Math.abs(n) < 1e-12 ? 0 : n;
+  if (clean === 0) return '0';
+  const abs = Math.abs(clean);
+  if (abs < 1e-4 || abs >= 1e7) return Number(clean.toPrecision(6)).toString();
+  return Number.isInteger(clean) ? String(clean) : String(Number(clean.toFixed(6)));
+}
+
+function csvEscape(value) {
+  const str = value == null ? '' : String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function isNearWhiteColor(color) {
+  if (typeof color !== 'string') return false;
+  const c = color.trim().toLowerCase();
+  if (c === 'white' || c === '#fff' || c === '#ffffff' || c === '#f8fafc' || c === '#f1f5f9') {
+    return true;
+  }
+  if (/^rgba?\(\s*25[0-5]\s*,\s*25[0-5]\s*,\s*25[0-5]/.test(c)) return true;
+  return false;
+}
+
+function drawRoundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, w, h, r);
+  } else {
+    ctx.rect(x, y, w, h);
+  }
+}
+
+function extractSampledCurvePoints(spec) {
+  if (Array.isArray(spec.series) && spec.series.length > 0) {
+    let bestPts = [];
+    let bestIsSolid = false;
+
+    for (const s of spec.series) {
+      if (!s || !Array.isArray(s.points)) continue;
+      const finite = s.points.filter((pt) => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y));
+      if (finite.length === 0) continue;
+      const isSolid = !s.dash;
+      if (
+        bestPts.length === 0 ||
+        (isSolid && !bestIsSolid) ||
+        (isSolid === bestIsSolid && finite.length >= bestPts.length)
+      ) {
+        bestPts = finite;
+        bestIsSolid = isSolid;
+      }
+    }
+
+    if (bestPts.length === 2) {
+      const [p0, p1] = bestPts;
+      const samples = [];
+      const steps = 24;
+      for (let i = 0; i <= steps; i += 1) {
+        const t = i / steps;
+        samples.push({
+          x: p0.x + (p1.x - p0.x) * t,
+          y: p0.y + (p1.y - p0.y) * t,
+        });
+      }
+      return samples;
+    }
+
+    const maxRows = 250;
+    if (bestPts.length > maxRows) {
+      const samples = [];
+      for (let i = 0; i < maxRows; i += 1) {
+        const idx = Math.round((i / (maxRows - 1)) * (bestPts.length - 1));
+        samples.push(bestPts[idx]);
+      }
+      return samples;
+    }
+
+    if (bestPts.length > 0) return bestPts;
+  }
+
+  if (Array.isArray(spec.scatter) && spec.scatter.length > 0) {
+    const finite = spec.scatter.filter((pt) => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y));
+    if (finite.length > 0) return finite;
+  }
+
+  if (spec.currentPoint && Number.isFinite(spec.currentPoint.x) && Number.isFinite(spec.currentPoint.y)) {
+    return [{ x: spec.currentPoint.x, y: spec.currentPoint.y }];
+  }
+
+  return [];
+}
 
 export function createLabGraph(elements) {
   const {
@@ -19,6 +172,8 @@ export function createLabGraph(elements) {
     tableWrapEl,
     recordBtn,
     clearBtn,
+    exportCsvBtn,
+    exportPngBtn,
     toggleBtn,
   } = elements;
 
@@ -28,6 +183,12 @@ export function createLabGraph(elements) {
   let activeModeIndex = 0;
   const recordedPointsByExp = new Map(); // key -> Array<{ x, y, label }>
   let currentExpKey = '';
+
+  function getActiveSpec() {
+    if (!currentSpec) return null;
+    const modes = Array.isArray(currentSpec.modes) ? currentSpec.modes : [currentSpec];
+    return modes[activeModeIndex] || modes[0] || null;
+  }
 
   function getRecorded() {
     const key = `${currentExpKey}:${activeModeIndex}`;
@@ -127,9 +288,55 @@ export function createLabGraph(elements) {
 
   function render() {
     if (!currentSpec || !canvas) return;
-    const modes = Array.isArray(currentSpec.modes) ? currentSpec.modes : [currentSpec];
-    const spec = modes[activeModeIndex];
+    const spec = getActiveSpec();
     if (!spec) return;
+
+    const isProjector =
+      typeof document !== 'undefined' && document.documentElement?.dataset?.theme === 'projector';
+
+    const theme = isProjector
+      ? {
+          bg: '#f8fafc',
+          grid: 'rgba(15, 23, 42, 0.12)',
+          tickText: '#334155',
+          zeroAxis: 'rgba(15, 23, 42, 0.45)',
+          border: 'rgba(15, 23, 42, 0.30)',
+          axisTitle: '#0f172a',
+          pointOutline: '#f8fafc',
+          crosshair: 'rgba(15, 23, 42, 0.32)',
+          halo: 'rgba(2, 132, 199, 0.22)',
+          defaultSeries: '#0284c7',
+          defaultGuide: 'rgba(217, 119, 6, 0.80)',
+          guideText: '#0f172a',
+          badgeBg: 'rgba(255, 255, 255, 0.92)',
+          badgeBorder: 'rgba(2, 132, 199, 0.42)',
+          badgeText: '#0f172a',
+          emerald: '#059669',
+          fitBadgeBg: 'rgba(255, 255, 255, 0.94)',
+          fitBadgeBorder: 'rgba(5, 150, 105, 0.52)',
+          fitBadgeText: '#0f172a',
+        }
+      : {
+          bg: '#070c16',
+          grid: 'rgba(148, 163, 184, 0.12)',
+          tickText: '#64748b',
+          zeroAxis: 'rgba(148, 163, 184, 0.42)',
+          border: 'rgba(148, 163, 184, 0.28)',
+          axisTitle: '#cbd5e1',
+          pointOutline: '#070c16',
+          crosshair: 'rgba(255, 255, 255, 0.25)',
+          halo: 'rgba(56, 189, 248, 0.28)',
+          defaultSeries: '#38bdf8',
+          defaultGuide: 'rgba(251, 191, 36, 0.7)',
+          guideText: null,
+          badgeBg: 'rgba(15, 23, 42, 0.86)',
+          badgeBorder: 'rgba(56, 189, 248, 0.35)',
+          badgeText: '#7dd3fc',
+          emerald: '#34d399',
+          fitBadgeBg: 'rgba(15, 23, 42, 0.88)',
+          fitBadgeBorder: 'rgba(52, 211, 153, 0.45)',
+          fitBadgeText: '#6ee7b7',
+        };
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const rect = canvas.getBoundingClientRect();
@@ -140,7 +347,7 @@ export function createLabGraph(elements) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     // Background
-    ctx.fillStyle = '#070c16';
+    ctx.fillStyle = theme.bg;
     ctx.fillRect(0, 0, cssW, cssH);
 
     const pad = { top: 16, right: 16, bottom: 32, left: 44 };
@@ -161,10 +368,10 @@ export function createLabGraph(elements) {
     const xTicks = spec.xTicks ?? 5;
     const yTicks = spec.yTicks ?? 4;
 
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+    ctx.strokeStyle = theme.grid;
     ctx.lineWidth = 1;
     ctx.font = "10px 'JetBrains Mono', monospace";
-    ctx.fillStyle = '#64748b';
+    ctx.fillStyle = theme.tickText;
 
     // Vertical grid & X tick labels
     ctx.textAlign = 'center';
@@ -195,7 +402,7 @@ export function createLabGraph(elements) {
     }
 
     // Zero axes highlighted if within bounds
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.42)';
+    ctx.strokeStyle = theme.zeroAxis;
     ctx.lineWidth = 1.2;
     if (yMin <= 0 && yMax >= 0) {
       const y0 = toPxY(0);
@@ -213,9 +420,12 @@ export function createLabGraph(elements) {
     }
 
     // Plot area border
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+    ctx.strokeStyle = theme.border;
     ctx.lineWidth = 1;
     ctx.strokeRect(pad.left, pad.top, pw, ph);
+
+    const recorded = getRecorded();
+    const regression = computeLinearRegression(recorded);
 
     // Clip to plot area for curves/markers
     ctx.save();
@@ -227,7 +437,10 @@ export function createLabGraph(elements) {
     if (Array.isArray(spec.guides)) {
       for (const g of spec.guides) {
         ctx.save();
-        ctx.strokeStyle = g.color || 'rgba(251, 191, 36, 0.7)';
+        ctx.strokeStyle =
+          isProjector && isNearWhiteColor(g.color)
+            ? theme.axisTitle
+            : g.color || theme.defaultGuide;
         ctx.lineWidth = g.width || 1.2;
         ctx.setLineDash(g.dash || [4, 3]);
         ctx.beginPath();
@@ -238,7 +451,7 @@ export function createLabGraph(elements) {
           ctx.stroke();
           if (g.label) {
             ctx.setLineDash([]);
-            ctx.fillStyle = g.color || '#fcd34d';
+            ctx.fillStyle = theme.guideText || g.color || '#fcd34d';
             ctx.font = "600 9.5px 'JetBrains Mono', sans-serif";
             ctx.textAlign = px > pad.left + pw * 0.68 ? 'right' : 'left';
             ctx.textBaseline = 'top';
@@ -251,7 +464,7 @@ export function createLabGraph(elements) {
           ctx.stroke();
           if (g.label) {
             ctx.setLineDash([]);
-            ctx.fillStyle = g.color || '#fcd34d';
+            ctx.fillStyle = theme.guideText || g.color || '#fcd34d';
             ctx.font = "600 9.5px 'JetBrains Mono', sans-serif";
             ctx.textAlign = 'left';
             ctx.textBaseline = 'bottom';
@@ -267,7 +480,10 @@ export function createLabGraph(elements) {
       for (const s of spec.series) {
         if (!s.points || s.points.length < 2) continue;
         ctx.save();
-        ctx.strokeStyle = s.color || '#38bdf8';
+        ctx.strokeStyle =
+          isProjector && isNearWhiteColor(s.color)
+            ? theme.axisTitle
+            : s.color || theme.defaultSeries;
         ctx.lineWidth = s.width || 1.8;
         if (s.dash) ctx.setLineDash(s.dash);
         ctx.beginPath();
@@ -308,24 +524,58 @@ export function createLabGraph(elements) {
         if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
         const px = toPxX(pt.x);
         const py = toPxY(pt.y);
-        ctx.fillStyle = pt.color || '#38bdf8';
+        ctx.fillStyle =
+          isProjector && isNearWhiteColor(pt.color)
+            ? theme.axisTitle
+            : pt.color || theme.defaultSeries;
         ctx.beginPath();
         ctx.arc(px, py, pt.r || 3.8, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = '#070c16';
+        ctx.strokeStyle = theme.pointOutline;
         ctx.lineWidth = 1;
         ctx.stroke();
       }
     }
 
+    // Automatic OLS linear regression best-fit line across recorded points (>= 2 points)
+    if (regression) {
+      let xa = xMin;
+      let xb = xMax;
+      let visible = true;
+      if (Math.abs(regression.m) > 1e-12) {
+        const xAtYMin = (yMin - regression.c) / regression.m;
+        const xAtYMax = (yMax - regression.c) / regression.m;
+        xa = Math.max(xMin, Math.min(xAtYMin, xAtYMax));
+        xb = Math.min(xMax, Math.max(xAtYMin, xAtYMax));
+        visible = xa <= xb;
+      } else {
+        visible = regression.c >= yMin && regression.c <= yMax;
+      }
+
+      if (visible) {
+        const ya = regression.m * xa + regression.c;
+        const yb = regression.m * xb + regression.c;
+        if (Number.isFinite(ya) && Number.isFinite(yb)) {
+          ctx.save();
+          ctx.strokeStyle = theme.emerald;
+          ctx.lineWidth = isProjector ? 2.0 : 1.8;
+          ctx.setLineDash([5, 3]);
+          ctx.beginPath();
+          ctx.moveTo(toPxX(xa), toPxY(ya));
+          ctx.lineTo(toPxX(xb), toPxY(yb));
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
     // Recorded lab data points (student clicks "Record Point")
-    const recorded = getRecorded();
     for (const pt of recorded) {
       if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
       const px = toPxX(pt.x);
       const py = toPxY(pt.y);
-      ctx.strokeStyle = '#34d399';
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = theme.emerald;
+      ctx.lineWidth = isProjector ? 1.8 : 1.6;
       ctx.beginPath();
       ctx.moveTo(px - 4, py - 4);
       ctx.lineTo(px + 4, py + 4);
@@ -340,7 +590,7 @@ export function createLabGraph(elements) {
       const px = toPxX(cp.x);
       const py = toPxY(cp.y);
       ctx.save();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+      ctx.strokeStyle = theme.crosshair;
       ctx.setLineDash([2, 3]);
       ctx.beginPath();
       ctx.moveTo(px, pad.top);
@@ -351,15 +601,18 @@ export function createLabGraph(elements) {
       ctx.restore();
 
       // Halo + bright core
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.28)';
+      ctx.fillStyle = theme.halo;
       ctx.beginPath();
       ctx.arc(px, py, 8, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = cp.color || '#f8fafc';
+      ctx.fillStyle =
+        isProjector && (!cp.color || isNearWhiteColor(cp.color))
+          ? theme.axisTitle
+          : cp.color || '#f8fafc';
       ctx.beginPath();
       ctx.arc(px, py, 4, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#070c16';
+      ctx.strokeStyle = theme.pointOutline;
       ctx.lineWidth = 1.2;
       ctx.stroke();
     }
@@ -367,7 +620,7 @@ export function createLabGraph(elements) {
     ctx.restore();
 
     // Axis titles
-    ctx.fillStyle = '#cbd5e1';
+    ctx.fillStyle = theme.axisTitle;
     ctx.font = "600 10px 'Inter', 'Noto Sans TC', 'Noto Sans SC', sans-serif";
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
@@ -388,25 +641,129 @@ export function createLabGraph(elements) {
       const tw = ctx.measureText(bText).width;
       const bx = pad.left + 6;
       const by = pad.top + 5;
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+      ctx.fillStyle = theme.badgeBg;
+      ctx.strokeStyle = theme.badgeBorder;
       ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.roundRect(bx, by, tw + 10, 16, 4);
+      drawRoundRect(ctx, bx, by, tw + 10, 16, 4);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = '#7dd3fc';
+      ctx.fillStyle = theme.badgeText;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillText(bText, bx + 5, by + 8.5);
     }
+
+    // Linear regression fit badge in bottom-right of plot area
+    if (regression) {
+      const mStr = formatFitCoeff(regression.m);
+      const cClean = Math.abs(regression.c) < 1e-9 ? 0 : regression.c;
+      const cSign = cClean < 0 ? '-' : '+';
+      const cAbsStr = formatFitCoeff(Math.abs(cClean));
+      const r2Str = regression.r2.toFixed(3);
+      const rawFitText = `Fit: y = ${mStr}x ${cSign} ${cAbsStr} (R²=${r2Str})`;
+      const translatedFull = translateText(rawFitText);
+      const fitText =
+        translatedFull !== rawFitText
+          ? translatedFull
+          : `${translateText('Fit')}: y = ${mStr}x ${cSign} ${cAbsStr} (R²=${r2Str})`;
+
+      ctx.font = "600 9.5px 'JetBrains Mono', sans-serif";
+      let padX = 5;
+      let bw = ctx.measureText(fitText).width + padX * 2;
+      if (bw > pw - 12) {
+        ctx.font = "600 8.5px 'JetBrains Mono', sans-serif";
+        padX = 4;
+        bw = ctx.measureText(fitText).width + padX * 2;
+      }
+      const bh = 16;
+      const bx = Math.max(pad.left + 4, pad.left + pw - bw - 6);
+      const by = pad.top + ph - bh - 5;
+
+      ctx.fillStyle = theme.fitBadgeBg;
+      ctx.strokeStyle = theme.fitBadgeBorder;
+      ctx.lineWidth = 1;
+      drawRoundRect(ctx, bx, by, bw, bh, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = theme.fitBadgeText;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(fitText, bx + padX, by + bh / 2 + 0.5);
+    }
+  }
+
+  function exportCsv() {
+    const active = getActiveSpec();
+    if (!active) return;
+
+    const expSlug = (currentExpKey || 'experiment').replace(/[^a-zA-Z0-9_-]+/g, '-');
+    const rows = [];
+    const xCol = translateText(active.xLabel || 'x');
+    const yCol = translateText(active.yLabel || 'y');
+    const recorded = getRecorded().filter((pt) => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y));
+    const tbl = active.table || currentSpec.table;
+
+    if (recorded.length > 0) {
+      rows.push([xCol, yCol]);
+      for (const pt of recorded) {
+        rows.push([formatCsvNum(pt.x), formatCsvNum(pt.y)]);
+      }
+      const reg = computeLinearRegression(recorded);
+      if (reg) {
+        rows.push([]);
+        rows.push([translateText('Linear Fit'), 'm', 'c', 'R²']);
+        rows.push(['y = mx + c', formatCsvNum(reg.m), formatCsvNum(reg.c), reg.r2.toFixed(6)]);
+      }
+    } else if (tbl && Array.isArray(tbl.rows) && tbl.rows.length > 0) {
+      if (Array.isArray(tbl.headers) && tbl.headers.length > 0) {
+        rows.push(tbl.headers.map((h) => translateText(String(h))));
+      }
+      for (const row of tbl.rows) {
+        rows.push(
+          row.map((cell) => {
+            const raw = cell && typeof cell === 'object' ? cell.text : cell;
+            return translateText(String(raw ?? ''));
+          }),
+        );
+      }
+    } else {
+      const sampled = extractSampledCurvePoints(active);
+      rows.push([xCol, yCol]);
+      for (const pt of sampled) {
+        rows.push([formatCsvNum(pt.x), formatCsvNum(pt.y)]);
+      }
+    }
+
+    if (rows.length === 0) return;
+
+    const csvContent = rows.map((r) => r.map(csvEscape).join(',')).join('\r\n');
+    const blob = new Blob([`\uFEFF${csvContent}`], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `optics-lab-${expSlug}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function exportPng() {
+    if (!canvas || !currentSpec) return;
+    const expSlug = (currentExpKey || 'experiment').replace(/[^a-zA-Z0-9_-]+/g, '-');
+    render();
+    const link = document.createElement('a');
+    link.href = canvas.toDataURL('image/png');
+    link.download = `optics-lab-${expSlug}-graph.png`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   }
 
   if (recordBtn) {
     recordBtn.addEventListener('click', () => {
       if (!currentSpec) return;
-      const modes = Array.isArray(currentSpec.modes) ? currentSpec.modes : [currentSpec];
-      const active = modes[activeModeIndex];
+      const active = getActiveSpec();
       if (!active || !active.currentPoint) return;
       const cp = active.currentPoint;
       if (!Number.isFinite(cp.x) || !Number.isFinite(cp.y)) return;
@@ -424,6 +781,29 @@ export function createLabGraph(elements) {
     });
   }
 
+  if (exportCsvBtn) {
+    exportCsvBtn.addEventListener('click', () => {
+      exportCsv();
+    });
+  }
+
+  if (exportPngBtn) {
+    exportPngBtn.addEventListener('click', () => {
+      exportPng();
+    });
+  }
+
+  // Re-render automatically if theme switches (e.g. Dark <-> Projector) while open
+  if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.documentElement) {
+    const themeObserver = new MutationObserver(() => {
+      if (isOpen && currentSpec) render();
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
+  }
+
   return {
     setOpen,
     toggle,
@@ -431,5 +811,7 @@ export function createLabGraph(elements) {
     setExperiment,
     update,
     render,
+    exportCsv,
+    exportPng,
   };
 }

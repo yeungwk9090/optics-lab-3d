@@ -21,6 +21,9 @@ const MIRROR_HEIGHT = 3.6;
 const MIRROR_HALF_W = MIRROR_WIDTH / 2;   // 1.3
 const MIRROR_HALF_H = MIRROR_HEIGHT / 2;  // 1.8
 const MIRROR_THICK = 0.06;
+const GHOST_GLASS_OFFSET = 0.13;          // Front-surface glass cover plane offset (+N) for ~4% ghost ray
+const TIR_GLASS_N = 1.50;
+const TIR_CRITICAL_DEG = radToDeg(Math.asin(1 / TIR_GLASS_N)); // ~41.8° critical angle in glass
 
 // Translucent wireframe housing inner half-width (square cross-section 2.76 × 2.76)
 const HALF_SEC = 1.38;
@@ -64,11 +67,15 @@ const COLORS = Object.freeze({
   amberCss: '#fcd34d',
   mirrorGlass: 0x5cc8ff,
   mirrorEdge: 0x7ce8ff,
+  prismGlass: 0xdff6ff,
+  prismEdge: 0xe0f2fe,
+  prismHypSheen: 0x67e8f9,
   wireEdge: 0xdbeafe,
   glassWall: 0xbddcff,
   normal1: 0x7dd3fc,
   normal2: 0xfbbf24,
   alert: 0xfb7185,
+  blockedLos: 0xf87171,
 });
 
 const ICON_SVG = `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -248,6 +255,99 @@ function traceRay3D(y0, m1Frame, m2Frame, z0 = 0) {
     inc2: r2.incAngleDeg,
     elevDeg,
   };
+}
+
+/**
+ * Trace the subtle (~4%) front-surface glass cover ghost reflection ray off M₁'s front glass face,
+ * continuing down the shaft and reflecting off M₂ to exit parallel and slightly offset from the main ray.
+ */
+function traceGhostRay3D(y0, m1Frame, m2Frame, z0 = 0) {
+  const origin = new THREE.Vector3(OBJECT_X, y0, z0);
+  const d1 = new THREE.Vector3(1, 0, 0);
+
+  const m1FrontFrame = {
+    center: m1Frame.center.clone().addScaledVector(m1Frame.N, GHOST_GLASS_OFFSET),
+    N: m1Frame.N,
+    U: m1Frame.U,
+    V: m1Frame.V,
+  };
+
+  const r1 = intersectMirror3D(origin, d1, m1FrontFrame);
+  if (!r1.hit) {
+    return { status: 'miss1' };
+  }
+
+  const r2 = intersectMirror3D(r1.point, r1.reflected, m2Frame);
+  if (!r2.hit) {
+    const end2 = clipToBounds3D(
+      r1.point,
+      r1.reflected,
+      SHAFT_LEFT,
+      SHAFT_RIGHT,
+      LOWER_BOT,
+      UPPER_TOP,
+      -HALF_SEC,
+      HALF_SEC,
+      4.5
+    );
+    return {
+      status: 'miss2',
+      hit1: r1.point,
+      end2,
+    };
+  }
+
+  const dir3 = r2.reflected;
+  const horizLen = Math.hypot(dir3.x, dir3.z);
+  let tOut;
+  if (horizLen > 0.25) {
+    const projFromM2 =
+      ((r2.point.x - M2_POS.x) * dir3.x + (r2.point.z - M2_POS.z) * dir3.z) / horizLen;
+    tOut = clamp((EXIT_DIST - projFromM2) / horizLen, 1.4, 7.6);
+  } else {
+    tOut = 3.2;
+  }
+  const end3 = r2.point.clone().addScaledVector(dir3, tOut);
+
+  return {
+    status: 'ok',
+    hit1: r1.point,
+    hit2: r2.point,
+    end3,
+  };
+}
+
+/**
+ * Exact ray vs. axis-aligned bounding box (AABB) intersection for blocked line-of-sight clamping.
+ */
+function intersectRayAABB(origin, dir, box, maxDist) {
+  let tMin = 0.01;
+  let tMax = maxDist;
+
+  const axes = [
+    [origin.x, dir.x, box.minX, box.maxX],
+    [origin.y, dir.y, box.minY, box.maxY],
+    [origin.z, dir.z, box.minZ, box.maxZ],
+  ];
+  for (let i = 0; i < 3; i += 1) {
+    const [o, d, lo, hi] = axes[i];
+    if (Math.abs(d) < 1e-8) {
+      if (o < lo || o > hi) return null;
+    } else {
+      let t1 = (lo - o) / d;
+      let t2 = (hi - o) / d;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      tMin = Math.max(tMin, t1);
+      tMax = Math.min(tMax, t2);
+      if (tMin > tMax) return null;
+    }
+  }
+  if (tMin > maxDist) return null;
+  return origin.clone().addScaledVector(dir, tMin);
 }
 
 /**
@@ -623,6 +723,161 @@ function buildMirrorGlass(name) {
   centerDot.position.z = MIRROR_THICK / 2 + 0.005;
   grp.add(centerDot);
 
+  // Subtle clear protective front glass cover layer flush on the reflective front face
+  // (strictly aligning its outer surface at local z = +GHOST_GLASS_OFFSET where the ~4% ghost ray reflects)
+  const coverThick = Math.max(0.02, GHOST_GLASS_OFFSET - MIRROR_THICK / 2);
+  const coverGeom = new THREE.BoxGeometry(MIRROR_WIDTH - 0.02, MIRROR_HEIGHT - 0.02, coverThick);
+  const coverMesh = new THREE.Mesh(
+    coverGeom,
+    new THREE.MeshPhysicalMaterial({
+      color: 0xdff6ff,
+      roughness: 0.05,
+      metalness: 0.04,
+      transparent: true,
+      opacity: 0.075,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+  );
+  coverMesh.position.z = MIRROR_THICK / 2 + coverThick / 2;
+  coverMesh.renderOrder = 6;
+  grp.add(coverMesh);
+
+  const coverOutline = new THREE.LineSegments(
+    new THREE.EdgesGeometry(coverGeom),
+    new THREE.LineBasicMaterial({
+      color: 0xbae6fd,
+      transparent: true,
+      opacity: 0.30,
+      depthWrite: false,
+    })
+  );
+  coverOutline.position.z = coverMesh.position.z;
+  coverOutline.renderOrder = 8;
+  grp.add(coverOutline);
+
+  return grp;
+}
+
+/**
+ * Build a sleek crystal-clear 45°-90°-45° right-angle optical glass prism.
+ * Mounted strictly to a mirror frame (U, V, N) = (local X, local Y, local Z):
+ *  - Hypotenuse lies strictly on local z = 0 from y = -MIRROR_HALF_H to +MIRROR_HALF_H (exact M₁/M₂ reflection plane!)
+ *  - 90° right-angle apex sits at (y = 0, z = +MIRROR_HALF_H), pointing into +N (facing incoming & outgoing rays!)
+ *  - Extruded cleanly across local x ∈ [-MIRROR_HALF_W, +MIRROR_HALF_W]
+ */
+function buildTirPrism(name) {
+  const grp = new THREE.Group();
+  grp.name = name;
+
+  const h = MIRROR_HALF_H;
+  const w = MIRROR_WIDTH;
+
+  const shape = new THREE.Shape();
+  shape.moveTo(0, -h);
+  shape.lineTo(h, 0);
+  shape.lineTo(0, h);
+  shape.closePath();
+
+  const prismGeom = new THREE.ExtrudeGeometry(shape, {
+    depth: w,
+    bevelEnabled: false,
+  });
+  prismGeom.translate(0, 0, -w / 2);
+  prismGeom.rotateY(-Math.PI / 2);
+  prismGeom.computeVertexNormals();
+
+  const crystalMat = new THREE.MeshPhysicalMaterial({
+    color: COLORS.prismGlass,
+    emissive: 0x0e4f6e,
+    emissiveIntensity: 0.22,
+    roughness: 0.04,
+    metalness: 0.05,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04,
+    transparent: true,
+    opacity: 0.20,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const body = new THREE.Mesh(prismGeom, crystalMat);
+  body.renderOrder = 6;
+  grp.add(body);
+
+  // Crisp optical-glass outer prism edges (highlights the triangular 45°-90°-45° profile in 3D & 2D!)
+  const prismEdges = new THREE.LineSegments(
+    new THREE.EdgesGeometry(prismGeom, 12),
+    new THREE.LineBasicMaterial({
+      color: COLORS.prismEdge,
+      transparent: true,
+      opacity: 0.90,
+      toneMapped: false,
+    })
+  );
+  prismEdges.renderOrder = 9;
+  grp.add(prismEdges);
+
+  // Subtle glowing Total Internal Reflection (TIR) sheen strictly on the hypotenuse (z = 0)
+  const hypSheen = new THREE.Mesh(
+    new THREE.PlaneGeometry(w - 0.08, h * 2 - 0.08),
+    new THREE.MeshBasicMaterial({
+      color: COLORS.prismHypSheen,
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+  );
+  hypSheen.position.z = 0.002;
+  hypSheen.renderOrder = 7;
+  grp.add(hypSheen);
+
+  // Sleek cyan highlight border strictly framing the TIR hypotenuse face
+  const hypRimMat = new THREE.LineBasicMaterial({
+    color: 0x67e8f9,
+    transparent: true,
+    opacity: 0.95,
+    toneMapped: false,
+  });
+  const hw = w / 2;
+  const hypSegs = [
+    [-hw, -h, 0, hw, -h, 0],
+    [hw, -h, 0, hw, h, 0],
+    [hw, h, 0, -hw, h, 0],
+    [-hw, h, 0, -hw, -h, 0],
+  ];
+  const hypLines = makeLineSegments(hypSegs, hypRimMat);
+  hypLines.renderOrder = 10;
+  grp.add(hypLines);
+
+  // Etched 90° right-angle corner symbol on both triangular end-caps (x = ±hw)
+  const s = 0.28;
+  const d = s / Math.SQRT2;
+  const rightAngleSegs = [];
+  for (const sign of [-1, 1]) {
+    const xFace = sign * (hw + 0.005);
+    rightAngleSegs.push([xFace, -d, h - d, xFace, 0, h - 2 * d]);
+    rightAngleSegs.push([xFace, 0, h - 2 * d, xFace, d, h - d]);
+  }
+  const raMat = new THREE.LineBasicMaterial({
+    color: 0x67e8f9,
+    transparent: true,
+    opacity: 0.85,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const raLines = makeLineSegments(rightAngleSegs, raMat);
+  raLines.renderOrder = 11;
+  grp.add(raLines);
+
+  // Subtle etched center dot at the hypotenuse reflection pivot
+  const centerDot = new THREE.Mesh(
+    new THREE.CircleGeometry(0.052, 16),
+    new THREE.MeshBasicMaterial({ color: 0xa5f3fc, transparent: true, opacity: 0.65, side: THREE.DoubleSide })
+  );
+  centerDot.position.z = 0.005;
+  grp.add(centerDot);
+
   return grp;
 }
 
@@ -971,47 +1226,64 @@ function drawEyePreview(ctx, w, h, info) {
     const b = info.basis ? info.basis.uy : 0;
     const c = info.basis ? info.basis.vx : 0;
     const d = info.basis ? info.basis.vy : (info.inverted ? -1 : 1);
+
+    const drawFCard = (isGhost) => {
+      if (!isGhost) {
+        ctx.fillStyle = 'rgba(248, 250, 252, 0.94)';
+        ctx.beginPath();
+        ctx.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 10);
+        ctx.fill();
+      }
+
+      // Draw bold crisp 'F' with exact tracking dots for Top (Red), Bottom (Blue), Left (Green), Right (Amber)
+      const topY = -cardH * 0.30;
+      const botY = cardH * 0.30;
+      const span = botY - topY;
+      const stemX = -cardW * 0.23;
+      const stemW = cardW * 0.15;
+      const barH = span * 0.16;
+
+      ctx.fillStyle = isGhost ? 'rgba(15, 23, 42, 0.55)' : '#0f172a';
+      ctx.fillRect(stemX, topY, stemW, span);
+      ctx.fillRect(stemX, topY, cardW * 0.50, barH);
+      ctx.fillRect(stemX, topY + span * 0.44, cardW * 0.38, barH * 0.88);
+
+      if (!isGhost) {
+        // Top (Red) & Bottom (Blue)
+        ctx.fillStyle = COLORS.redCss;
+        ctx.beginPath();
+        ctx.arc(stemX + stemW / 2, topY + 3, 5.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = COLORS.blueCss;
+        ctx.beginPath();
+        ctx.arc(stemX + stemW / 2, botY - 3, 5.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Left (Green) & Right (Amber)
+        ctx.fillStyle = COLORS.greenCss;
+        ctx.beginPath();
+        ctx.arc(-cardW * 0.26, 0, 4.8, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = COLORS.amberCss;
+        ctx.beginPath();
+        ctx.arc(cardW * 0.26, 0, 4.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    };
+
     ctx.transform(a, b, c, d, 0, 0);
+    drawFCard(false);
 
-    ctx.fillStyle = 'rgba(248, 250, 252, 0.94)';
-    ctx.beginPath();
-    ctx.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 10);
-    ctx.fill();
-
-    // Draw bold crisp 'F' with exact tracking dots for Top (Red), Bottom (Blue), Left (Green), Right (Amber)
-    const topY = -cardH * 0.30;
-    const botY = cardH * 0.30;
-    const span = botY - topY;
-    const stemX = -cardW * 0.23;
-    const stemW = cardW * 0.15;
-    const barH = span * 0.16;
-
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(stemX, topY, stemW, span);
-    ctx.fillRect(stemX, topY, cardW * 0.50, barH);
-    ctx.fillRect(stemX, topY + span * 0.44, cardW * 0.38, barH * 0.88);
-
-    // Top (Red) & Bottom (Blue)
-    ctx.fillStyle = COLORS.redCss;
-    ctx.beginPath();
-    ctx.arc(stemX + stemW / 2, topY + 3, 5.2, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = COLORS.blueCss;
-    ctx.beginPath();
-    ctx.arc(stemX + stemW / 2, botY - 3, 5.2, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Left (Green) & Right (Amber)
-    ctx.fillStyle = COLORS.greenCss;
-    ctx.beginPath();
-    ctx.arc(-cardW * 0.26, 0, 4.8, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = COLORS.amberCss;
-    ctx.beginPath();
-    ctx.arc(cardW * 0.26, 0, 4.8, 0, Math.PI * 2);
-    ctx.fill();
+    // Subtle ~4% front-surface glass ghost double-image in Plane Mirrors mode (zero ghosting in TIR Prisms mode!)
+    if (!info.isPrisms) {
+      ctx.save();
+      ctx.globalAlpha = 0.22;
+      ctx.translate(6.5, 5.0);
+      drawFCard(true);
+      ctx.restore();
+    }
 
     ctx.restore();
   }
@@ -1150,6 +1422,367 @@ function applyRayBundle(bundle, res, eyePupilPos) {
       bundle.sightline.setEndpoints(res.end3, eyePupilPos, bundle.colorHex, 0.6);
     }
   }
+}
+
+/**
+ * Build a subtle (~4%) thick-glass front-surface ghost reflection bundle (offset seg2 + seg3 + faint dots).
+ */
+function buildGhostRayBundle(colorHex, namePrefix) {
+  const g = new THREE.Group();
+  g.name = `${namePrefix}GhostRayBundle`;
+
+  const seg2 = createLaserRay(colorHex, 0.017, 0.044);
+  const seg3 = createLaserRay(colorHex, 0.017, 0.044);
+  g.add(seg2, seg3);
+
+  const makeGhostDot = () => {
+    const dot = new THREE.Mesh(
+      new THREE.SphereGeometry(0.042, 10, 10),
+      new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.52,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    dot.renderOrder = 21;
+    return dot;
+  };
+  const hit1Dot = makeGhostDot();
+  const hit2Dot = makeGhostDot();
+  g.add(hit1Dot, hit2Dot);
+
+  const sightline = createDashedLine(
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+    colorHex,
+    0.10,
+    0.12,
+    0.24
+  );
+  sightline.renderOrder = 17;
+  g.add(sightline);
+
+  return { group: g, seg2, seg3, hit1Dot, hit2Dot, sightline, colorHex };
+}
+
+function applyGhostRayBundle(bundle, res, eyePupilPos, visible) {
+  bundle.group.visible = visible;
+  if (!visible || !res || res.status === 'miss1') {
+    bundle.seg2.visible = false;
+    bundle.seg3.visible = false;
+    bundle.hit1Dot.visible = false;
+    bundle.hit2Dot.visible = false;
+    bundle.sightline.visible = false;
+    return;
+  }
+
+  bundle.hit1Dot.visible = true;
+  bundle.hit1Dot.position.copy(res.hit1);
+
+  if (res.status === 'miss2') {
+    bundle.seg2.setEndpoints(res.hit1, res.end2, 0.32, bundle.colorHex);
+    bundle.seg3.visible = false;
+    bundle.hit2Dot.visible = false;
+    bundle.sightline.visible = false;
+  } else {
+    bundle.seg2.setEndpoints(res.hit1, res.hit2, 0.36, bundle.colorHex);
+    bundle.seg3.setEndpoints(res.hit2, res.end3, 0.36, bundle.colorHex);
+    bundle.hit2Dot.visible = true;
+    bundle.hit2Dot.position.copy(res.hit2);
+    if (eyePupilPos) {
+      bundle.sightline.visible = true;
+      bundle.sightline.setEndpoints(res.end3, eyePupilPos, bundle.colorHex, 0.24);
+    } else {
+      bundle.sightline.visible = false;
+    }
+  }
+}
+
+/**
+ * Procedural dark architectural concrete/brick diffuse + bump maps (deterministic grain, zero flicker).
+ */
+function createBrickConcreteTextures() {
+  const size = 512;
+  const diffCanvas = document.createElement('canvas');
+  diffCanvas.width = size;
+  diffCanvas.height = size;
+  const ctx = diffCanvas.getContext('2d');
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bCtx = bumpCanvas.getContext('2d');
+
+  // Deep slate mortar joints
+  ctx.fillStyle = '#0f141e';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#1a1a1a';
+  bCtx.fillRect(0, 0, size, size);
+
+  let seed = 1337;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  const rows = 8;
+  const cols = 4;
+  const rowH = size / rows;
+  const colW = size / cols;
+  const mortar = 5;
+
+  for (let r = 0; r < rows; r += 1) {
+    const offset = (r % 2) * (colW * 0.5);
+    for (let c = -1; c <= cols; c += 1) {
+      const bx = Math.round(c * colW + offset + mortar / 2);
+      const by = Math.round(r * rowH + mortar / 2);
+      const bw = Math.round(colW - mortar);
+      const bh = Math.round(rowH - mortar);
+
+      // Subtle architectural dark concrete-brick tone variation (keeps red laser rays high-contrast!)
+      const v = rand();
+      const warm = rand() * 10;
+      const baseR = Math.round(36 + v * 18 + warm);
+      const baseG = Math.round(42 + v * 16 + warm * 0.35);
+      const baseB = Math.round(54 + v * 18);
+
+      const grad = ctx.createLinearGradient(bx, by, bx, by + bh);
+      grad.addColorStop(0, `rgb(${baseR + 8}, ${baseG + 8}, ${baseB + 10})`);
+      grad.addColorStop(1, `rgb(${Math.max(18, baseR - 7)}, ${Math.max(20, baseG - 7)}, ${Math.max(26, baseB - 6)})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(bx, by, bw, bh);
+
+      // Crisp top highlight & lower shadow lip per brick
+      ctx.fillStyle = 'rgba(203, 213, 225, 0.09)';
+      ctx.fillRect(bx, by, bw, 2);
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.38)';
+      ctx.fillRect(bx, by + bh - 3, bw, 3);
+
+      // Raised brick face in bump map
+      const bVal = Math.round(185 + v * 45);
+      bCtx.fillStyle = `rgb(${bVal}, ${bVal}, ${bVal})`;
+      bCtx.fillRect(bx + 1, by + 1, Math.max(2, bw - 2), Math.max(2, bh - 2));
+    }
+  }
+
+  // Fine weathered concrete speckle grain
+  for (let i = 0; i < 2400; i += 1) {
+    const px = Math.floor(rand() * size);
+    const py = Math.floor(rand() * size);
+    const bright = rand() > 0.5;
+    ctx.fillStyle = bright ? 'rgba(226, 232, 240, 0.055)' : 'rgba(2, 6, 23, 0.08)';
+    ctx.fillRect(px, py, 2, 2);
+  }
+
+  const map = new THREE.CanvasTexture(diffCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = 4;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.anisotropy = 4;
+
+  return { map, bumpMap };
+}
+
+/**
+ * Scale BoxGeometry UVs proportionally to real world face dimensions so bricks never stretch.
+ */
+function scaleBoxUVs(geom, w, h, d, tileSize = 1.65) {
+  const uv = geom.attributes.uv;
+  // Three.js BoxGeometry face order: +X (d,h), -X (d,h), +Y (w,d), -Y (w,d), +Z (w,h), -Z (w,h)
+  const faceDims = [
+    [d, h],
+    [d, h],
+    [w, d],
+    [w, d],
+    [w, h],
+    [w, h],
+  ];
+  for (let f = 0; f < 6; f += 1) {
+    const [fw, fh] = faceDims[f];
+    const su = fw / tileSize;
+    const sv = fh / tileSize;
+    for (let k = 0; k < 4; k += 1) {
+      const idx = f * 4 + k;
+      uv.setXY(idx, uv.getX(idx) * su, uv.getY(idx) * sv);
+    }
+  }
+  uv.needsUpdate = true;
+}
+
+/**
+ * Build the sleek dark concrete/brick opaque obstacle wall + Blocked Line of Sight visual.
+ * Adapts cleanly between:
+ *  - Standing vertical brick/concrete wall (Z-shaped & side-swivel poses, stopping just below upper inlet!)
+ *  - Horizontal concrete/brick parapet barrier (C-shaped pose, slotting cleanly between lower Eye & upper inlet!)
+ */
+function buildObstacleSystem() {
+  const grp = new THREE.Group();
+  grp.name = 'periscopeObstacleSystem';
+  grp.visible = false;
+
+  const { map, bumpMap } = createBrickConcreteTextures();
+  const brickMat = new THREE.MeshStandardMaterial({
+    map,
+    bumpMap,
+    bumpScale: 0.055,
+    roughness: 0.86,
+    metalness: 0.08,
+  });
+
+  const copingMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4759,
+    roughness: 0.72,
+    metalness: 0.12,
+  });
+
+  const edgeMat = new THREE.LineBasicMaterial({
+    color: 0x64748b,
+    transparent: true,
+    opacity: 0.48,
+    depthWrite: false,
+  });
+
+  const addBoxWithEdges = (parent, w, h, d, cx, cy, cz, mat, tileUV = false) => {
+    const geom = new THREE.BoxGeometry(w, h, d);
+    if (tileUV) scaleBoxUVs(geom, w, h, d);
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.position.set(cx, cy, cz);
+    mesh.renderOrder = 4;
+    parent.add(mesh);
+
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geom), edgeMat);
+    edges.position.set(cx, cy, cz);
+    edges.renderOrder = 5;
+    parent.add(edges);
+    return mesh;
+  };
+
+  // 1. Standing vertical brick/concrete wall (Z-shaped & side-swivel: stands flush left of shaft, stops just below UPPER_BOT = 3.22!)
+  const verticalWall = new THREE.Group();
+  verticalWall.name = 'verticalObstacleWall';
+  addBoxWithEdges(verticalWall, 0.84, 4.56, 4.20, -0.48, 0.74, 0, brickMat, true);     // y ∈ [-1.54, +3.02]
+  addBoxWithEdges(verticalWall, 0.92, 0.16, 4.32, -0.48, 3.10, 0, copingMat, false);   // top concrete cap y ∈ [3.02, 3.18]
+  addBoxWithEdges(verticalWall, 1.02, 0.16, 4.40, -0.48, -1.62, 0, copingMat, false);  // ground plinth y ∈ [-1.70, -1.54]
+  const vWallTag = createTextSprite('Obstacle Wall', {
+    fontSize: 22,
+    color: '#cbd5e1',
+    bg: 'rgba(15, 23, 42, 0.84)',
+    borderColor: 'rgba(100, 116, 139, 0.55)',
+    scale: 0.0092,
+    mono: false,
+  });
+  vWallTag.position.set(-0.48, -1.20, 2.26);
+  verticalWall.add(vWallTag);
+  grp.add(verticalWall);
+
+  const verticalBox = {
+    minX: -0.94,
+    maxX: -0.02,
+    minY: -1.70,
+    maxY: 3.18,
+    minZ: -2.16,
+    maxZ: 2.16,
+  };
+
+  // 2. Horizontal concrete/brick barrier wall (C-shaped: slots strictly in the C-notch y ∈ [2.02, 3.14] between lower arm & upper inlet!)
+  const horizontalWall = new THREE.Group();
+  horizontalWall.name = 'horizontalObstacleWall';
+  addBoxWithEdges(horizontalWall, 5.00, 0.92, 4.10, -2.56, 2.54, 0, brickMat, true);   // y ∈ [2.08, 3.00]
+  addBoxWithEdges(horizontalWall, 5.08, 0.14, 4.20, -2.56, 3.07, 0, copingMat, false); // top concrete cap y ∈ [3.00, 3.14]
+  addBoxWithEdges(horizontalWall, 5.08, 0.08, 4.16, -2.56, 2.06, 0, copingMat, false); // lower concrete soffit y ∈ [2.02, 2.10]
+  const hWallTag = createTextSprite('Obstacle Wall', {
+    fontSize: 22,
+    color: '#cbd5e1',
+    bg: 'rgba(15, 23, 42, 0.84)',
+    borderColor: 'rgba(100, 116, 139, 0.55)',
+    scale: 0.0092,
+    mono: false,
+  });
+  hWallTag.position.set(-2.56, 2.58, 2.22);
+  horizontalWall.add(hWallTag);
+  grp.add(horizontalWall);
+
+  const horizontalBox = {
+    minX: -5.10,
+    maxX: -0.02,
+    minY: 2.02,
+    maxY: 3.14,
+    minZ: -2.10,
+    maxZ: 2.10,
+  };
+
+  // 3. Faint red dashed "Blocked Line of Sight" stopping cleanly at the wall + crisp red ✕ stop marker
+  const losGroup = new THREE.Group();
+  const losLine = createDashedLine(
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+    COLORS.blockedLos,
+    0.22,
+    0.16,
+    0.72
+  );
+  losLine.renderOrder = 19;
+  losGroup.add(losLine);
+
+  const stopMarker = new THREE.Group();
+  const barMat = new THREE.MeshBasicMaterial({
+    color: COLORS.blockedLos,
+    transparent: true,
+    opacity: 0.95,
+    toneMapped: false,
+  });
+  const barGeom = new THREE.BoxGeometry(0.32, 0.055, 0.055);
+  const barA = new THREE.Mesh(barGeom, barMat);
+  barA.rotation.z = Math.PI / 4;
+  const barB = new THREE.Mesh(barGeom, barMat);
+  barB.rotation.z = -Math.PI / 4;
+  const stopHalo = new THREE.Mesh(
+    new THREE.SphereGeometry(0.18, 12, 12),
+    new THREE.MeshBasicMaterial({
+      color: COLORS.blockedLos,
+      transparent: true,
+      opacity: 0.28,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    })
+  );
+  barA.renderOrder = 23;
+  barB.renderOrder = 23;
+  stopHalo.renderOrder = 22;
+  stopMarker.add(stopHalo, barA, barB);
+  losGroup.add(stopMarker);
+
+  const losLabel = createTextSprite('Blocked Line of Sight', {
+    fontSize: 22,
+    color: '#fecaca',
+    bg: 'rgba(69, 10, 10, 0.85)',
+    borderColor: 'rgba(248, 113, 113, 0.72)',
+    scale: 0.0092,
+    mono: false,
+  });
+  losLabel.renderOrder = 25;
+  losGroup.add(losLabel);
+  grp.add(losGroup);
+
+  return {
+    group: grp,
+    verticalWall,
+    horizontalWall,
+    verticalBox,
+    horizontalBox,
+    losGroup,
+    losLine,
+    stopMarker,
+    losLabel,
+  };
 }
 
 /**
@@ -1305,6 +1938,7 @@ export default {
   },
   defaultParams: {
     configPreset: 'cShape',
+    reflectorType: 'mirrors',
     m1Tilt: 45,
     m2Tilt: -45,
     m2Yaw: 0,
@@ -1312,6 +1946,7 @@ export default {
     showLeftRightRays: true,
     showVirtualImages: true,
     showNormals: true,
+    showObstacle: false,
   },
   controls: [
     {
@@ -1322,6 +1957,15 @@ export default {
         { label: 'C-Shaped (Inverted)', value: 'cShape' },
         { label: 'Z-Shaped (Upright)', value: 'zShape' },
         { label: 'Custom', value: 'custom' },
+      ],
+    },
+    {
+      key: 'reflectorType',
+      type: 'segmented',
+      label: 'Reflector Type',
+      options: [
+        { label: 'Plane Mirrors', value: 'mirrors' },
+        { label: '45° TIR Prisms', value: 'prisms' },
       ],
     },
     {
@@ -1377,6 +2021,12 @@ export default {
       type: 'toggle',
       label: 'Show Surface Normals',
     },
+    {
+      key: 'showObstacle',
+      type: 'toggle',
+      label: 'Show Opaque Obstacle Wall',
+      hint: 'Visualize viewing over a brick/concrete wall blocking direct line of sight',
+    },
   ],
 
   async init(scene, ui) {
@@ -1400,7 +2050,7 @@ export default {
     const lowerArmPivot = buildLowerArmPivot();
     root.add(lowerArmPivot);
 
-    // 3. Sky-blue glass plane mirrors M₁ & M₂
+    // 3. Sky-blue glass plane mirrors M₁ & M₂ AND crystal-clear 45° TIR glass prisms P₁ & P₂
     const mirror1Mesh = buildMirrorGlass('mirror1');
     mirror1Mesh.position.copy(M1_POS);
     root.add(mirror1Mesh);
@@ -1409,7 +2059,17 @@ export default {
     mirror2Mesh.position.copy(M2_POS);
     root.add(mirror2Mesh);
 
-    // Crisp mirror labels right beside the panes
+    const prism1Mesh = buildTirPrism('prism1');
+    prism1Mesh.position.copy(M1_POS);
+    prism1Mesh.visible = false;
+    root.add(prism1Mesh);
+
+    const prism2Mesh = buildTirPrism('prism2');
+    prism2Mesh.position.copy(M2_POS);
+    prism2Mesh.visible = false;
+    root.add(prism2Mesh);
+
+    // Crisp reflector labels right beside the panes / prisms
     const m1Label = createTextSprite('M₁', {
       fontSize: 30,
       color: '#e0f2fe',
@@ -1430,6 +2090,28 @@ export default {
     m2Label.position.set(SHAFT_RIGHT + 0.55, M2_Y - 0.95, 0.25);
     root.add(m2Label);
 
+    const p1Label = createTextSprite('P₁ (45° TIR)', {
+      fontSize: 24,
+      color: '#a5f3fc',
+      bg: 'rgba(8, 51, 68, 0.84)',
+      borderColor: 'rgba(103, 232, 249, 0.75)',
+      scale: 0.0102,
+    });
+    p1Label.position.set(SHAFT_RIGHT + 0.82, M1_Y + 0.95, 0.25);
+    p1Label.visible = false;
+    root.add(p1Label);
+
+    const p2Label = createTextSprite('P₂ (45° TIR)', {
+      fontSize: 24,
+      color: '#a5f3fc',
+      bg: 'rgba(8, 51, 68, 0.84)',
+      borderColor: 'rgba(103, 232, 249, 0.75)',
+      scale: 0.0102,
+    });
+    p2Label.position.set(SHAFT_RIGHT + 0.82, M2_Y - 0.95, 0.25);
+    p2Label.visible = false;
+    root.add(p2Label);
+
     // 4. White backlit Object 'F' card at (-3.8, 4.6, 0)
     const objectFCard = buildObjectFCard();
     root.add(objectFCard);
@@ -1440,6 +2122,22 @@ export default {
     const greenBundle = buildRayBundle(COLORS.greenRay, 'green');
     const amberBundle = buildRayBundle(COLORS.amberRay, 'amber');
     root.add(redBundle.group, blueBundle.group, greenBundle.group, amberBundle.group);
+
+    // Subtle (~4%) front-surface glass ghost rays (active in Plane Mirrors mode when Top/Bottom rays are ON)
+    const redGhostBundle = buildGhostRayBundle(COLORS.redRay, 'red');
+    const blueGhostBundle = buildGhostRayBundle(COLORS.blueRay, 'blue');
+    root.add(redGhostBundle.group, blueGhostBundle.group);
+
+    const ghostTag = createTextSprite('~4% glass ghost', {
+      fontSize: 19,
+      color: '#e2e8f0',
+      bg: 'rgba(15, 23, 42, 0.80)',
+      borderColor: 'rgba(148, 163, 184, 0.50)',
+      scale: 0.0084,
+      mono: false,
+    });
+    ghostTag.visible = false;
+    root.add(ghostTag);
 
     // 6. Observer Eye (positioned dynamically in front of emergent rays)
     const observerEye = buildObserverEye();
@@ -1454,6 +2152,10 @@ export default {
     const virtualI1 = buildVirtualFCard('I₁ (behind M₁)', 0x7dd3fc, 0x38bdf8);
     const virtualI2 = buildVirtualFCard('I₂ (final image)', 0xfde68a, 0xfbbf24);
     root.add(virtualI1, virtualI2);
+
+    // 9. Opaque dark concrete/brick obstacle wall + Blocked Line of Sight visual
+    const obstacleSystem = buildObstacleSystem();
+    root.add(obstacleSystem.group);
 
     // Dynamic alert tag for missed rays
     const missLabel = createTextSprite('Missed Mirror', {
@@ -1473,15 +2175,25 @@ export default {
       lowerArmPivot,
       mirror1Mesh,
       mirror2Mesh,
+      prism1Mesh,
+      prism2Mesh,
+      m1Label,
+      m2Label,
+      p1Label,
+      p2Label,
       redBundle,
       blueBundle,
       greenBundle,
       amberBundle,
+      redGhostBundle,
+      blueGhostBundle,
+      ghostTag,
       observerEye,
       normal1Helper,
       normal2Helper,
       virtualI1,
       virtualI2,
+      obstacleSystem,
       missLabel,
       lastPreset: 'cShape',
       isApplyingPreset: false,
@@ -1520,6 +2232,8 @@ export default {
     }
 
     // ── Clamped parameters ───────────────────────────────────────────
+    const reflectorType = params.reflectorType === 'prisms' ? 'prisms' : 'mirrors';
+    const isPrisms = reflectorType === 'prisms';
     const m1Tilt = clamp(Number(params.m1Tilt ?? 45), 15, 75);
     const m2Tilt = clamp(Number(params.m2Tilt ?? -45), -75, 75);
     const m2Yaw = clamp(Number(params.m2Yaw ?? 0), -180, 180);
@@ -1527,18 +2241,31 @@ export default {
     const showLeftRightRays = params.showLeftRightRays !== false;
     const showVirtualImages = params.showVirtualImages !== false;
     const showNormals = Boolean(params.showNormals ?? true);
+    const showObstacle = Boolean(params.showObstacle ?? false);
 
-    // ── Exact 3D mirror frames & orientation ─────────────────────────
+    // ── Exact 3D mirror / TIR prism frames & orientation ─────────────
     const m1Frame = getMirror1Frame(m1Tilt);
     const m2Frame = getMirror2Frame(m2Tilt, m2Yaw);
     orientObjectToFrame(state.mirror1Mesh, m1Frame);
     orientObjectToFrame(state.mirror2Mesh, m2Frame);
+    orientObjectToFrame(state.prism1Mesh, m1Frame);
+    orientObjectToFrame(state.prism2Mesh, m2Frame);
+
+    state.mirror1Mesh.visible = !isPrisms;
+    state.mirror2Mesh.visible = !isPrisms;
+    state.prism1Mesh.visible = isPrisms;
+    state.prism2Mesh.visible = isPrisms;
+    state.m1Label.visible = !isPrisms;
+    state.m2Label.visible = !isPrisms;
+    state.p1Label.visible = isPrisms;
+    state.p2Label.visible = isPrisms;
 
     // ── Dynamic lower arm rotation around +Y ─────────────────────────
     // Local arm points along -X (C-shaped). Smoothly flips by π across θ₂ ∈ [-10°, +10°]
     // to point along +X (Z-shaped), then swivels around +Y by m2Yaw!
     const flipBlend = smoothstep(-10, 10, m2Tilt);
-    state.lowerArmPivot.rotation.y = degToRad(m2Yaw) + flipBlend * Math.PI;
+    const armAngle = degToRad(m2Yaw) + flipBlend * Math.PI;
+    state.lowerArmPivot.rotation.y = armAngle;
 
     // ── Surface normal helpers ───────────────────────────────────────
     updateNormalHelper(state.normal1Helper, m1Frame, showNormals);
@@ -1596,6 +2323,68 @@ export default {
     applyRayBundle(state.blueBundle, blueRes, eyePupilPos);
     applyRayBundle(state.greenBundle, greenRes, eyePupilPos);
     applyRayBundle(state.amberBundle, amberRes, eyePupilPos);
+
+    // Subtle (~4%) thick-glass front-surface ghost reflection rays (Plane Mirrors mode + Top/Bottom ON)
+    const showGhosts = !isPrisms && showTopBottomRays;
+    if (showGhosts) {
+      const redGhostRes = traceGhostRay3D(RAY_RED_Y, m1Frame, m2Frame, 0);
+      const blueGhostRes = traceGhostRay3D(RAY_BLUE_Y, m1Frame, m2Frame, 0);
+      applyGhostRayBundle(state.redGhostBundle, redGhostRes, eyePupilPos, true);
+      applyGhostRayBundle(state.blueGhostBundle, blueGhostRes, eyePupilPos, true);
+      if (blueGhostRes.status === 'ok') {
+        state.ghostTag.visible = true;
+        state.ghostTag.position.set(
+          (blueGhostRes.hit1.x + blueGhostRes.hit2.x) * 0.5,
+          (blueGhostRes.hit1.y + blueGhostRes.hit2.y) * 0.5 + 0.55,
+          0.35
+        );
+      } else {
+        state.ghostTag.visible = false;
+      }
+    } else {
+      applyGhostRayBundle(state.redGhostBundle, null, null, false);
+      applyGhostRayBundle(state.blueGhostBundle, null, null, false);
+      state.ghostTag.visible = false;
+    }
+
+    // ── Opaque Concrete/Brick Obstacle Wall + Blocked Line of Sight ──
+    const obs = state.obstacleSystem;
+    obs.group.visible = showObstacle;
+    if (showObstacle) {
+      // Lower arm world X direction: -cos(armAngle) (>= 0 in Z-shape & side-swivel, < 0 in C-shape)
+      const armDirX = -Math.cos(armAngle);
+      const useVerticalWall = armDirX >= -0.02;
+      obs.verticalWall.visible = useVerticalWall;
+      obs.horizontalWall.visible = !useVerticalWall;
+
+      if (eyePupilPos) {
+        const activeBox = useVerticalWall ? obs.verticalBox : obs.horizontalBox;
+        // Aim from Observer Eye directly into Object 'F' stem (strictly on the 'F' card!)
+        const targetPt = new THREE.Vector3(OBJECT_X, 4.05, 0);
+        const losVec = new THREE.Vector3().subVectors(targetPt, eyePupilPos);
+        const losDist = losVec.length();
+        const losDir = losVec.clone().normalize();
+        const hitPt = intersectRayAABB(eyePupilPos, losDir, activeBox, losDist);
+
+        if (hitPt) {
+          obs.losGroup.visible = true;
+          obs.losLine.setEndpoints(eyePupilPos, hitPt);
+          // Offset stop ✕ slightly toward Eye so it sits crisp on the wall face without z-fighting
+          obs.stopMarker.position.copy(hitPt).addScaledVector(losDir, -0.05);
+
+          const mid = new THREE.Vector3().addVectors(eyePupilPos, hitPt).multiplyScalar(0.5);
+          if (useVerticalWall) {
+            obs.losLabel.position.set(mid.x, mid.y + 0.46, mid.z + 0.28);
+          } else {
+            obs.losLabel.position.set(mid.x - 1.48, mid.y + 0.08, mid.z + 0.22);
+          }
+        } else {
+          obs.losGroup.visible = false;
+        }
+      } else {
+        obs.losGroup.visible = false;
+      }
+    }
 
     // ── Exact 3D Virtual Images I₁ (reflected by M₁) & I₂ (reflected by M₂) ──
     // Object 'F' card corners matching facePlus (rotation.y = +π/2: u=0 at +Z, u=1 at -Z)
@@ -1719,6 +2508,19 @@ export default {
         ? `${meanElevDeg >= 0 ? '+' : ''}${meanElevDeg.toFixed(1)}°`
         : '—';
 
+    // Append concise practical-optics explanation for Reflector Type & Obstacle Wall
+    const incRef = redHit ? redRes.inc1 : blueHit ? blueRes.inc1 : Math.abs(90 - m1Tilt);
+    const tirNote =
+      incRef >= TIR_CRITICAL_DEG - 0.1
+        ? ` 45° glass prisms reflect via 100% Total Internal Reflection (i = ${incRef.toFixed(1)}° > θc ≈ ${TIR_CRITICAL_DEG.toFixed(1)}°) — zero ghosting and zero silver tarnish.`
+        : ` At i = ${incRef.toFixed(1)}° < θc (${TIR_CRITICAL_DEG.toFixed(1)}°), crown glass drops below the TIR limit; keep tilts near ±45° for 100% TIR.`;
+    const mirrorNote =
+      ' Plane mirrors reflect ~96% at the silvered back and ~4% at the front glass cover, producing faint offset ghost rays.';
+    const obstacleNote = showObstacle
+      ? ' Direct line of sight is blocked by the opaque wall — the periscope peeks right over it.'
+      : '';
+    note = `${note}${isPrisms ? tirNote : mirrorNote}${obstacleNote}`;
+
     // ── Exact 3D ray tracing through Observer Eye perpendicular plane ──
     // Compute exact continuous 2D basis (ux, uy) = Left->Right, (vx, vy) = Top->Bottom
     // in the Observer's retina coordinate frame (eyeRight = lookDir × eyeUp, eyeDown = -eyeUp)!
@@ -1772,6 +2574,7 @@ export default {
         hFlipped,
         basis: imageBasis,
         elevDeg: meanElevDeg ?? 0,
+        isPrisms,
       };
       const rotDisplay = imageBasis ? `${Math.round(imageBasis.rotDeg)}°` : '—';
       let previewBadge = `Rotated ${rotDisplay}`;
@@ -1787,12 +2590,17 @@ export default {
         previewBadge = 'Missed Mirror';
         previewTone = 'real';
         previewCaption = 'One or both rays from Object F fail to hit M₁ or M₂.';
-      } else if (redAboveBlue && Math.abs(imageBasis?.rotDeg ?? 0) < 10) {
-        previewBadge = 'Upright · 0°';
-        previewTone = '';
-      } else if (redBelowBlue && Math.abs((imageBasis?.rotDeg ?? 180) - 180) < 10) {
-        previewBadge = '180° Rotated · C-Shape';
-        previewTone = 'infinity';
+      } else {
+        if (redAboveBlue && Math.abs(imageBasis?.rotDeg ?? 0) < 10) {
+          previewBadge = 'Upright · 0°';
+          previewTone = '';
+        } else if (redBelowBlue && Math.abs((imageBasis?.rotDeg ?? 180) - 180) < 10) {
+          previewBadge = '180° Rotated · C-Shape';
+          previewTone = 'infinity';
+        }
+        previewCaption += isPrisms
+          ? ' 45° TIR prisms give 100% reflection with zero ghosting.'
+          : ' Faint offset double-image shows ~4% front-glass ghost reflection.';
       }
 
       state.ui.setImagePreview({
@@ -1875,6 +2683,11 @@ export default {
         { label: 'M₁ θ₁', value: `${m1Tilt.toFixed(0)}°`, tone: 'accent' },
         { label: 'M₂ θ₂', value: `${m2Tilt > 0 ? '+' : ''}${m2Tilt.toFixed(0)}°`, tone: m2Tilt < 0 ? 'amber' : 'emerald' },
         { label: 'Swivel φ₂', value: `${m2Yaw > 0 ? '+' : ''}${m2Yaw.toFixed(0)}°` },
+        {
+          label: 'Reflector',
+          value: isPrisms ? '45° TIR (100%)' : 'Mirror (~4% ghost)',
+          tone: isPrisms ? 'emerald' : 'accent',
+        },
         {
           label: 'Vertical Dev',
           value: devText,

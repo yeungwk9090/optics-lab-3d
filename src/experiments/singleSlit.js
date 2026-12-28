@@ -60,6 +60,7 @@ let screenTex = null;
 // Optical rays & fan references
 let incidentBeam = null;
 let incidentGlow = null;
+let undiffractedBeam = null;
 let fanMesh = null;
 let centerAxisRay = null;
 let minRayPos = null;
@@ -139,6 +140,21 @@ function evalColorIntensity(sinTheta, aM, wavelengthNm, isCircular, isWhite, mon
 }
 
 /**
+ * Narrow Gaussian core representing the intense undiffracted central laser beam
+ * passing straight around a thin hair/wire (Babinet's Principle).
+ * Strictly masked inside |y| < 0.85 y₁ so the exact diffraction minima at ±mλD/a stay razor-sharp.
+ */
+function babinetUndiffractedCore(yPhys, minPosM) {
+  const y1Safe = Number.isFinite(minPosM) && minPosM > 0 ? minPosM : 0.01;
+  const cutoff = 0.85 * y1Safe;
+  const ay = Math.abs(yPhys);
+  if (ay >= cutoff) return 0;
+  const sigma = Math.min(0.00095, 0.17 * y1Safe);
+  const mask = 1 - Math.pow(ay / cutoff, 4);
+  return Math.exp(-0.5 * (ay / sigma) * (ay / sigma)) * mask;
+}
+
+/**
  * Create a ribbon quad strip along a 2D curve in the XZ plane so the I(y)/I(r) curve stays crisp.
  */
 function createCurveRibbon(sampleCount, halfWidth, color, opacity = 0.95) {
@@ -199,7 +215,8 @@ function updateCurveRibbon(ribbon, xs, zs, y) {
 }
 
 /**
- * Draw glowing slit plate decal: either a vertical rectangular slit OR a circular pinhole aperture.
+ * Draw glowing slit plate decal: rectangular slit, circular pinhole aperture,
+ * or open illuminated circular Babinet mount with a crisp vertical human hair / thin wire.
  */
 function drawApertureDecal(apertureShape, sourceMode, aMm, rgb) {
   if (!slitCtx || !slitTex) return;
@@ -207,6 +224,7 @@ function drawApertureDecal(apertureShape, sourceMode, aMm, rgb) {
   const w = SLIT_CANVAS_W;
   const h = SLIT_CANVAS_H;
   const isCircular = apertureShape === 'circular';
+  const isHair = apertureShape === 'hair';
   const isWhite = sourceMode === 'white';
 
   // Matte anodized black barrier plate
@@ -301,6 +319,214 @@ function drawApertureDecal(apertureShape, sourceMode, aMm, rgb) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     ctx.fillText(`d_ap=${aMm.toFixed(3)}mm`, cx, clampedIndY + 11);
+  } else if (isHair) {
+    // Open illuminated circular mount frame with a crisp dark vertical human hair / thin wire
+    const cx = w / 2;
+    const cy = h / 2 - 22;
+    const mountR = 132;
+    const openR = 112;
+    const hairW = 3.2 + t * 22.8;
+    const aUm = Math.round(aMm * 1000);
+
+    // Engraved micro-title on top plate bezel
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.78)';
+    ctx.font = "600 17px 'JetBrains Mono', monospace";
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('BABINET MOUNT', cx, 34);
+
+    // Outer anodized/machined circular retaining ring
+    const ringGrad = ctx.createLinearGradient(cx - mountR, cy - mountR, cx + mountR, cy + mountR);
+    ringGrad.addColorStop(0, '#475569');
+    ringGrad.addColorStop(0.45, '#1e293b');
+    ringGrad.addColorStop(0.8, '#334155');
+    ringGrad.addColorStop(1, '#0f172a');
+    ctx.fillStyle = ringGrad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, mountR, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.58)';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    // Subtle machined index ticks & 4 corner mounting screws on the circular ring
+    ctx.strokeStyle = 'rgba(203, 213, 225, 0.25)';
+    ctx.lineWidth = 1.5;
+    for (let deg = 0; deg < 360; deg += 30) {
+      const ang = (deg * Math.PI) / 180;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * (openR + 4), cy + Math.sin(ang) * (openR + 4));
+      ctx.lineTo(cx + Math.cos(ang) * (mountR - 4), cy + Math.sin(ang) * (mountR - 4));
+      ctx.stroke();
+    }
+    const screwR = (openR + mountR) / 2;
+    for (let k = 0; k < 4; k += 1) {
+      const ang = ((45 + k * 90) * Math.PI) / 180;
+      const sx = cx + Math.cos(ang) * screwR;
+      const sy = cy + Math.sin(ang) * screwR;
+      ctx.fillStyle = '#94a3b8';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Open illuminated circular aperture interior
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, openR, 0, Math.PI * 2);
+    ctx.clip();
+
+    // Deep dark optical space filled by bright unobstructed laser illumination
+    ctx.fillStyle = '#070c16';
+    ctx.fillRect(cx - openR, cy - openR, openR * 2, openR * 2);
+
+    const openGlow = ctx.createRadialGradient(cx, cy, 0, cx, cy, openR);
+    openGlow.addColorStop(0, `rgba(${Math.min(255, rUse + 95)}, ${Math.min(255, spotG + 95)}, ${Math.min(255, spotB + 95)}, 0.96)`);
+    openGlow.addColorStop(0.42, `rgba(${rUse}, ${spotG}, ${spotB}, 0.72)`);
+    openGlow.addColorStop(0.78, `rgba(${rUse}, ${spotG}, ${spotB}, 0.34)`);
+    openGlow.addColorStop(1, `rgba(${rUse}, ${spotG}, ${spotB}, 0.16)`);
+    ctx.fillStyle = openGlow;
+    ctx.fillRect(cx - openR, cy - openR, openR * 2, openR * 2);
+
+    // Intense collimated incident laser spot centered on the vertical hair
+    const beamSpotR = openR * 0.62;
+    const beamGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, beamSpotR);
+    beamGrad.addColorStop(0, '#ffffff');
+    beamGrad.addColorStop(0.35, isWhite ? 'rgba(248, 250, 252, 0.95)' : rgb.css);
+    beamGrad.addColorStop(0.7, `rgba(${rUse}, ${spotG}, ${spotB}, 0.52)`);
+    beamGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = beamGrad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, beamSpotR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Faint horizontal edge-diffraction scatter streak perpendicular to the vertical hair
+    const flareGrad = ctx.createLinearGradient(cx - openR, cy, cx + openR, cy);
+    flareGrad.addColorStop(0, 'rgba(0,0,0,0)');
+    flareGrad.addColorStop(0.35, `rgba(${rUse}, ${spotG}, ${spotB}, 0.32)`);
+    flareGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.78)');
+    flareGrad.addColorStop(0.65, `rgba(${rUse}, ${spotG}, ${spotB}, 0.32)`);
+    flareGrad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = flareGrad;
+    ctx.fillRect(cx - openR, cy - 11, openR * 2, 22);
+
+    // Subtle glowing laser edge-scatter halo hugging both sides of the hair
+    const edgeGlowW = hairW + 10;
+    const edgeGlow = ctx.createLinearGradient(cx - edgeGlowW / 2, 0, cx + edgeGlowW / 2, 0);
+    edgeGlow.addColorStop(0, 'rgba(255,255,255,0)');
+    edgeGlow.addColorStop(0.25, 'rgba(255,255,255,0.65)');
+    edgeGlow.addColorStop(0.5, 'rgba(255,255,255,0.9)');
+    edgeGlow.addColorStop(0.75, 'rgba(255,255,255,0.65)');
+    edgeGlow.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = edgeGlow;
+    ctx.fillRect(cx - edgeGlowW / 2, cy - openR * 0.78, edgeGlowW, openR * 1.56);
+
+    ctx.restore();
+
+    // Inner illuminated aperture rim catchlight
+    ctx.strokeStyle = `rgba(${Math.min(255, rUse + 55)}, ${Math.min(255, spotG + 55)}, ${Math.min(255, spotB + 55)}, 0.68)`;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(cx, cy, openR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Crisp dark vertical human hair / thin wire stretched cleanly across the entire open frame
+    const hairTop = cy - openR - 11;
+    const hairBot = cy + openR + 11;
+    const hairGrad = ctx.createLinearGradient(cx - hairW / 2, 0, cx + hairW / 2, 0);
+    hairGrad.addColorStop(0, '#020408');
+    hairGrad.addColorStop(0.32, '#171311');
+    hairGrad.addColorStop(0.56, '#2a221d');
+    hairGrad.addColorStop(1, '#020408');
+    ctx.fillStyle = hairGrad;
+    ctx.fillRect(cx - hairW / 2, hairTop, hairW, hairBot - hairTop);
+
+    // Razor-sharp dark silhouette edges so even 20 µm hair reads crisply
+    ctx.strokeStyle = '#020408';
+    ctx.lineWidth = 1.1;
+    ctx.strokeRect(cx - hairW / 2, hairTop, hairW, hairBot - hairTop);
+
+    // Top & bottom brass tension clamp tabs holding the hair taut across the frame
+    const drawClampTab = (ty) => {
+      const tabW = 30;
+      const tabH = 14;
+      const tabGrad = ctx.createLinearGradient(cx - tabW / 2, ty - tabH / 2, cx + tabW / 2, ty + tabH / 2);
+      tabGrad.addColorStop(0, '#eab308');
+      tabGrad.addColorStop(0.5, '#ca8a04');
+      tabGrad.addColorStop(1, '#854d0e');
+      ctx.fillStyle = tabGrad;
+      ctx.beginPath();
+      ctx.roundRect(cx - tabW / 2, ty - tabH / 2, tabW, tabH, 3);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(254, 240, 138, 0.65)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.arc(cx, ty, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    drawClampTab(cy - openR - 10);
+    drawClampTab(cy + openR + 10);
+
+    // Inward-pointing micrometer caliper arrows indicating hair thickness Ø
+    const indY = cy + mountR + 22;
+    const leftEdge = cx - hairW / 2;
+    const rightEdge = cx + hairW / 2;
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.88)';
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.88)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    // Vertical witness ticks at hair edges
+    ctx.moveTo(leftEdge, indY - 8);
+    ctx.lineTo(leftEdge, indY + 8);
+    ctx.moveTo(rightEdge, indY - 8);
+    ctx.lineTo(rightEdge, indY + 8);
+    // Left & right inward stems
+    ctx.moveTo(leftEdge - 42, indY);
+    ctx.lineTo(leftEdge - 3, indY);
+    ctx.moveTo(rightEdge + 42, indY);
+    ctx.lineTo(rightEdge + 3, indY);
+    ctx.stroke();
+
+    // Arrowheads pointing toward strand edges
+    ctx.beginPath();
+    ctx.moveTo(leftEdge - 2, indY);
+    ctx.lineTo(leftEdge - 10, indY - 4.5);
+    ctx.lineTo(leftEdge - 10, indY + 4.5);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(rightEdge + 2, indY);
+    ctx.lineTo(rightEdge + 10, indY - 4.5);
+    ctx.lineTo(rightEdge + 10, indY + 4.5);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp "Hair Ø = XX µm" readout pill on the lower frame
+    const pillW = 248;
+    const pillH = 38;
+    const pillX = cx - pillW / 2;
+    const pillY = indY + 15;
+    ctx.fillStyle = 'rgba(6, 11, 22, 0.92)';
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, pillW, pillH, 8);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.6)';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    ctx.fillStyle = '#fde68a';
+    ctx.font = "700 23px 'JetBrains Mono', monospace";
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`Hair Ø = ${aUm} µm`, cx, pillY + pillH / 2 + 1);
   } else {
     // Glowing vertical rectangular slit whose width scales smoothly with a
     const aPx = 8 + t * 92;
@@ -360,12 +586,14 @@ function drawApertureDecal(apertureShape, sourceMode, aMm, rgb) {
  * Draw the 512×512 viewing screen pattern:
  * - Rectangular: vertical central bright band + decaying side lobes (pow(I, 0.55))
  * - Circular: isotropic 2D concentric Airy disk & diffraction rings (pow(I, 0.52))
+ * - Thin Hair (Babinet): blazing saturated undiffracted central beam core + crisp Babinet dark minima at ±mλD/a
  * Plus bottom millimeter scale (-25 to +25 mm).
  */
-function drawViewingScreen(params, monoRgb, whiteNorm) {
+function drawViewingScreen(params, monoRgb, whiteNorm, minPosMm) {
   if (!screenCtx || !screenTex) return;
   const { apertureShape, sourceMode, a, wavelength, D } = params;
   const isCircular = apertureShape === 'circular';
+  const isHair = apertureShape === 'hair';
   const isWhite = sourceMode === 'white';
   const aM = a * 1e-3;
   const ctx = screenCtx;
@@ -441,6 +669,90 @@ function drawViewingScreen(params, monoRgb, whiteNorm) {
         data[idx + 3] = 255;
       }
     }
+  } else if (isHair) {
+    // Babinet's Principle (thin hair/wire): crisp outer dark minima at exact ±mλD/a
+    // plus an intense saturated undiffracted central laser beam core passing straight around the hair
+    const colR = new Float32Array(w);
+    const colG = new Float32Array(w);
+    const colB = new Float32Array(w);
+    const xPhysArr = new Float32Array(w);
+    const xMaskArr = new Float32Array(w);
+    const gammaExp = 0.48;
+
+    const metersPerWorldUnit = Y_PHYS_MAX / (SCREEN_WIDTH / 2);
+    const mx = (SCREEN_WIDTH / w) * metersPerWorldUnit;
+    const my = (SCREEN_HEIGHT / h) * metersPerWorldUnit;
+    const cx = (w - 1) / 2;
+    const cy = (bandH - 1) / 2;
+
+    const y1M = Number.isFinite(minPosMm) && minPosMm > 0 ? minPosMm * 1e-3 : 0.01;
+    const sigmaCore = Math.min(0.00125, 0.2 * y1M);
+    const sigmaHalo = Math.min(0.0028, 0.3 * y1M);
+    const inv2CoreSq = 0.5 / (sigmaCore * sigmaCore);
+    const inv2HaloSq = 0.5 / (sigmaHalo * sigmaHalo);
+    const haloCutoff = 0.86 * y1M;
+
+    for (let px = 0; px < w; px += 1) {
+      const u = px / (w - 1);
+      const yPhys = (u * 2 - 1) * Y_PHYS_MAX;
+      const sinT = yPhys / Math.hypot(yPhys, D);
+      const col = evalColorIntensity(sinT, aM, wavelength, false, isWhite, monoRgb, whiteNorm);
+
+      if (isWhite) {
+        colR[px] = Math.pow(col.r, gammaExp);
+        colG[px] = Math.pow(col.g, gammaExp);
+        colB[px] = Math.pow(col.b, gammaExp);
+      } else {
+        const b = Math.pow(col.I, gammaExp);
+        const hotCore = b > 0.8 ? (b - 0.8) * 1.15 : 0;
+        colR[px] = Math.min(1, monoRgb.r * b + hotCore * 0.55);
+        colG[px] = Math.min(1, monoRgb.g * b + hotCore * 0.55);
+        colB[px] = Math.min(1, monoRgb.b * b + hotCore * 0.55);
+      }
+
+      const xp = (px - cx) * mx;
+      xPhysArr[px] = xp;
+      const axp = Math.abs(xp);
+      xMaskArr[px] = axp < haloCutoff ? 1 - Math.pow(axp / haloCutoff, 4) : 0;
+    }
+
+    for (let py = 0; py < bandH; py += 1) {
+      const vNorm = (py / (bandH - 1)) * 2 - 1;
+      const rectVEnv = Math.max(0, 1 - Math.pow(Math.abs(vNorm), 3.6));
+      // Vivid horizontal diffraction streak along midline + clean vertical fringe lanes meeting the mm ruler
+      const vEnv = rectVEnv * (0.4 + 0.6 * Math.exp(-vNorm * vNorm * 4.8));
+      const yp = (py - cy) * my;
+      const ypSq = yp * yp;
+      const rowOff = py * w * 4;
+
+      for (let px = 0; px < w; px += 1) {
+        let r = colR[px] * vEnv;
+        let g = colG[px] * vEnv;
+        let b = colB[px] * vEnv;
+
+        const msk = xMaskArr[px];
+        if (msk > 0) {
+          const r2 = xPhysArr[px] * xPhysArr[px] + ypSq;
+          const core2D = Math.exp(-r2 * inv2CoreSq) * msk;
+          const halo2D = Math.exp(-r2 * inv2HaloSq) * msk;
+          if (isWhite) {
+            r = Math.min(1, r + halo2D * 0.85 + core2D * 1.45);
+            g = Math.min(1, g + halo2D * 0.85 + core2D * 1.45);
+            b = Math.min(1, b + halo2D * 0.85 + core2D * 1.45);
+          } else {
+            r = Math.min(1, r + monoRgb.r * halo2D * 0.95 + (0.76 + 0.24 * monoRgb.r) * core2D * 1.45);
+            g = Math.min(1, g + monoRgb.g * halo2D * 0.95 + (0.76 + 0.24 * monoRgb.g) * core2D * 1.45);
+            b = Math.min(1, b + monoRgb.b * halo2D * 0.95 + (0.76 + 0.24 * monoRgb.b) * core2D * 1.45);
+          }
+        }
+
+        const idx = rowOff + px * 4;
+        data[idx] = Math.min(255, Math.max(4, Math.round(4 + r * 251)));
+        data[idx + 1] = Math.min(255, Math.max(7, Math.round(7 + g * 248)));
+        data[idx + 2] = Math.min(255, Math.max(14, Math.round(14 + b * 241)));
+        data[idx + 3] = 255;
+      }
+    }
   } else {
     // Rectangular single slit: bright vertical central band + decaying side lobes (pow(I, 0.55))
     const colR = new Uint8ClampedArray(w);
@@ -499,6 +811,59 @@ function drawViewingScreen(params, monoRgb, whiteNorm) {
   }
   ctx.stroke();
   ctx.setLineDash([]);
+
+  // In Babinet thin-hair mode, add crisp dark-minimum measurement markers & hair Ø readout
+  if (isHair) {
+    const aUm = Math.round(a * 1000);
+    const lambdaEffNm = isWhite ? WHITE_REF_NM : wavelength;
+    const deltaYMm = ((lambdaEffNm * 1e-9 * D) / aM) * 1000;
+
+    if (Number.isFinite(minPosMm) && minPosMm >= 1.8) {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.font = "700 14px 'JetBrains Mono', monospace";
+      for (let m = 1; m <= 4; m += 1) {
+        const posMm = m * minPosMm;
+        if (posMm > 24.4) break;
+        const isFirst = m === 1;
+        ctx.strokeStyle = isFirst ? 'rgba(251, 191, 36, 0.9)' : 'rgba(56, 189, 248, 0.75)';
+        ctx.fillStyle = isFirst ? '#fde68a' : '#7dd3fc';
+        ctx.lineWidth = isFirst ? 2.2 : 1.6;
+        for (const sign of [-1, 1]) {
+          const px = ((sign * posMm + 25) / 50) * (w - 1);
+          ctx.beginPath();
+          ctx.moveTo(px, bandH - (isFirst ? 16 : 11));
+          ctx.lineTo(px, bandH);
+          ctx.stroke();
+          if ((isFirst && minPosMm >= 3.2) || (m === 2 && minPosMm >= 5.2 && posMm <= 22.8)) {
+            ctx.fillText(`m=${sign > 0 ? '+' : '-'}${m}`, px, bandH - (isFirst ? 19 : 14));
+          }
+        }
+      }
+    }
+
+    // Compact top-margin Babinet micrometer readout pill
+    const pillTxt = isWhite
+      ? `Hair Ø = ${aUm} µm  ·  Δy(${WHITE_REF_NM}) = ${deltaYMm.toFixed(2)} mm`
+      : `Hair Ø = ${aUm} µm  ·  Δy = ${deltaYMm.toFixed(2)} mm`;
+    ctx.font = "700 17px 'JetBrains Mono', monospace";
+    const textW = ctx.measureText(pillTxt).width;
+    const pillW = Math.min(w - 24, textW + 26);
+    const pillH = 30;
+    const pillX = (w - pillW) / 2;
+    const pillY = 12;
+    ctx.fillStyle = 'rgba(6, 11, 22, 0.86)';
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, pillW, pillH, 7);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fillStyle = '#fde68a';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(pillTxt, w / 2, pillY + pillH / 2 + 1);
+  }
 
   // Bottom millimeter scale strip (-25 mm to +25 mm)
   const scaleTop = bandH;
@@ -648,8 +1013,10 @@ function replaceTextSprite(oldSprite, text, opts) {
 function updateGraph3D(params, monoRgb, whiteNorm, screenX, minPosMm) {
   const { apertureShape, sourceMode, a, wavelength, D } = params;
   const isCircular = apertureShape === 'circular';
+  const isHair = apertureShape === 'hair';
   const isWhite = sourceMode === 'white';
   const aM = a * 1e-3;
+  const minPosM = Number.isFinite(minPosMm) ? minPosMm * 1e-3 : NaN;
   const axisY = BENCH_CONSTANTS.OPTICAL_AXIS_Y;
   const graphY = axisY + 0.04;
   graphGroup.position.set(screenX + GRAPH_OFFSET_X, graphY, 0);
@@ -667,7 +1034,10 @@ function updateGraph3D(params, monoRgb, whiteNorm, screenX, minPosMm) {
     const sinT = Math.abs(yPhys) / Math.hypot(yPhys, D);
 
     const col = evalColorIntensity(sinT, aM, wavelength, isCircular, isWhite, monoRgb, whiteNorm);
-    const xI = col.I * (GRAPH_DEPTH_X - 0.06);
+    const Ival = isHair
+      ? Math.min(1, (col.I + 0.42 * babinetUndiffractedCore(yPhys, minPosM)) / 1.42)
+      : col.I;
+    const xI = Ival * (GRAPH_DEPTH_X - 0.06);
 
     xs[i] = xI;
     zs[i] = z;
@@ -769,21 +1139,31 @@ function updateDiffractionFan(params, beamColorHex, screenX, minPosMm) {
   }
 }
 
-function updateLabGraphDrawer(params, monoRgb, whiteNorm, minPosMm) {
+function updateLabGraphDrawer(params, monoRgb, whiteNorm, minPosMm, minimaSpacingMm) {
   if (!uiRef || typeof uiRef.setGraph !== 'function') return;
   const { apertureShape, sourceMode, a, wavelength, D } = params;
   const isCircular = apertureShape === 'circular';
+  const isHair = apertureShape === 'hair';
   const isWhite = sourceMode === 'white';
   const aM = a * 1e-3;
+  const aUm = Math.round(a * 1000);
+  const minPosM = Number.isFinite(minPosMm) ? minPosMm * 1e-3 : NaN;
   const sampleCount = 241;
   const mainPoints = [];
+  const slitRefPoints = isHair ? [] : null;
 
   for (let i = 0; i < sampleCount; i += 1) {
     const posMm = -25 + (i / (sampleCount - 1)) * 50;
     const yPhys = posMm * 1e-3;
     const sinT = Math.abs(yPhys) / Math.hypot(yPhys, D);
     const col = evalColorIntensity(sinT, aM, wavelength, isCircular, isWhite, monoRgb, whiteNorm);
-    mainPoints.push({ x: posMm, y: col.I });
+    if (isHair) {
+      slitRefPoints.push({ x: posMm, y: col.I });
+      const core = babinetUndiffractedCore(yPhys, minPosM);
+      mainPoints.push({ x: posMm, y: col.I + 0.44 * core });
+    } else {
+      mainPoints.push({ x: posMm, y: col.I });
+    }
   }
 
   const series = [];
@@ -804,6 +1184,14 @@ function updateLabGraphDrawer(params, monoRgb, whiteNorm, minPosMm) {
       }
       series.push({ points: pts, color: sp.color, width: 1.1 });
     }
+    if (isHair) {
+      series.push({
+        points: slitRefPoints,
+        color: 'rgba(148, 163, 184, 0.5)',
+        width: 1.1,
+        dash: [4, 4],
+      });
+    }
     series.push({
       points: mainPoints,
       color: '#f1f5f9',
@@ -811,6 +1199,14 @@ function updateLabGraphDrawer(params, monoRgb, whiteNorm, minPosMm) {
       fill: 'rgba(226, 232, 240, 0.14)',
     });
   } else {
+    if (isHair) {
+      series.push({
+        points: slitRefPoints,
+        color: 'rgba(148, 163, 184, 0.55)',
+        width: 1.2,
+        dash: [5, 4],
+      });
+    }
     series.push({
       points: mainPoints,
       color: monoRgb.css,
@@ -840,27 +1236,55 @@ function updateLabGraphDrawer(params, monoRgb, whiteNorm, minPosMm) {
       dash: [4, 3],
       label: isCircular ? '' : 'm=-1',
     });
+    if (isHair && 2 * minPosMm <= 24.5) {
+      guides.push({
+        x: 2 * minPosMm,
+        color: 'rgba(56, 189, 248, 0.65)',
+        dash: [3, 4],
+        label: 'm=+2',
+      });
+      guides.push({
+        x: -2 * minPosMm,
+        color: 'rgba(56, 189, 248, 0.65)',
+        dash: [3, 4],
+        label: 'm=-2',
+      });
+    }
   }
 
   const posSym = isCircular ? 'r' : 'y';
+  const title = isCircular
+    ? 'Airy Disk Profile I(r) / I₀'
+    : isHair
+      ? 'Babinet Hair Diffraction I(y) / I₀'
+      : 'Single-Slit Profile I(y) / I₀';
+  const subtitle = isCircular
+    ? `Circular aperture (d_ap = ${a.toFixed(3)} mm, D = ${D.toFixed(2)} m)`
+    : isHair
+      ? `Thin hair Ø = ${aUm} µm (a = ${a.toFixed(3)} mm, D = ${D.toFixed(2)} m)`
+      : `Rectangular slit (a = ${a.toFixed(3)} mm, D = ${D.toFixed(2)} m)`;
+  const badgeText = isHair
+    ? Number.isFinite(minPosMm)
+      ? `Δy = ${minimaSpacingMm.toFixed(2)} mm · Ø = ${aUm} µm`
+      : `y₁ > screen · Ø = ${aUm} µm`
+    : Number.isFinite(minPosMm)
+      ? `${posSym}₁ = ${minPosMm.toFixed(2)} mm`
+      : `${posSym}₁ > screen`;
+
   uiRef.setGraph({
-    title: isCircular ? 'Airy Disk Profile I(r) / I₀' : 'Single-Slit Profile I(y) / I₀',
-    subtitle: isCircular
-      ? `Circular aperture (d_ap = ${a.toFixed(3)} mm, D = ${D.toFixed(2)} m)`
-      : `Rectangular slit (a = ${a.toFixed(3)} mm, D = ${D.toFixed(2)} m)`,
+    title,
+    subtitle,
     xMin: -25,
     xMax: 25,
     yMin: 0,
-    yMax: 1.05,
+    yMax: isHair ? 1.5 : 1.05,
     xTicks: 5,
-    yTicks: 4,
+    yTicks: isHair ? 3 : 4,
     xLabel: `Position ${posSym} on screen (mm)`,
     yLabel: 'I / I₀',
     formatX: (v) => (v === 0 ? '0' : `${v > 0 ? '+' : ''}${Math.round(v)}`),
     formatY: (v) => v.toFixed(2),
-    badgeText: Number.isFinite(minPosMm)
-      ? `${posSym}₁ = ${minPosMm.toFixed(2)} mm`
-      : `${posSym}₁ > screen`,
+    badgeText,
     series,
     guides,
   });
@@ -872,7 +1296,7 @@ export default {
   shortTitle: 'Single Slit',
   formulaPreview: 'a sinθ = mλ / 1.22λ',
   description:
-    'Plane waves diffract through a single rectangular slit (sinc² profile) or circular pinhole aperture (Airy disk & Rayleigh criterion rings), with monochromatic or white-light spectrum integration.',
+    'Plane waves diffract through a single rectangular slit (sinc² profile), circular pinhole aperture (Airy disk & Rayleigh criterion rings), or thin opaque hair/wire (Babinet’s Principle micrometer), with monochromatic or white-light spectrum integration.',
   iconSvg: ICON_SVG,
   cameraPreset: {
     pos3D: [2.2, 8.2, 17.6],
@@ -896,6 +1320,7 @@ export default {
       options: [
         { label: 'Rectangular Slit', value: 'rectangular' },
         { label: 'Circular (Airy)', value: 'circular' },
+        { label: 'Thin Hair (Babinet)', value: 'hair' },
       ],
     },
     {
@@ -910,7 +1335,7 @@ export default {
     {
       key: 'a',
       type: 'range',
-      label: 'Slit Width a / Dia d_ap',
+      label: 'Width a / d_ap / Hair Ø',
       min: 0.02,
       max: 0.30,
       step: 0.005,
@@ -1069,7 +1494,7 @@ export default {
     fanMesh.renderOrder = 3;
     root.add(fanMesh);
 
-    // Central optical axis guide
+    // Central optical axis guide (dashed neutral line in slit/Airy modes)
     centerAxisRay = createDashedLine(
       new THREE.Vector3(SLIT_X + 0.08, axisY, 0),
       new THREE.Vector3(2.72, axisY, 0),
@@ -1079,6 +1504,11 @@ export default {
       0.38
     );
     root.add(centerAxisRay);
+
+    // Intense straight-through undiffracted central beam passing around the hair in Babinet mode
+    undiffractedBeam = createLaserRay(0x84cc16, 0.036, 0.125);
+    undiffractedBeam.visible = false;
+    root.add(undiffractedBeam);
 
     // Dashed amber boundary rays marking first minimum (±y₁ / ±r₁)
     minRayPos = createDashedLine(new THREE.Vector3(), new THREE.Vector3(), 0xfbbf24, 0.22, 0.14, 0.72);
@@ -1170,6 +1600,7 @@ export default {
     if (!root || !screenObj || !slitObj || !laserObj) return;
     const { apertureShape, sourceMode, a, wavelength, D } = params;
     const isCircular = apertureShape === 'circular';
+    const isHair = apertureShape === 'hair';
     const isWhite = sourceMode === 'white';
     const monoRgb = wavelengthToRGB(wavelength);
     const beamColorHex = isWhite ? 0xf8fafc : monoRgb.hex;
@@ -1184,12 +1615,14 @@ export default {
       lastSourceMode = sourceMode;
     }
     if (lastApertureShape !== apertureShape) {
-      labelSlit = replaceTextSprite(
-        labelSlit,
-        isCircular ? 'Circular Aperture (d_ap)' : 'Single Slit (a)',
-        { fontSize: 32, scale: 0.0105 }
-      );
-      labelGraph = replaceTextSprite(labelGraph, isCircular ? 'I(r)' : 'I(y)', {
+      const slitLabelText = isCircular
+        ? 'Circular Aperture (d_ap)'
+        : isHair
+          ? 'Thin Hair (Babinet)'
+          : 'Single Slit (a)';
+      const graphLabelText = isCircular ? 'I(r)' : isHair ? 'I(y) Babinet' : 'I(y)';
+      labelSlit = replaceTextSprite(labelSlit, slitLabelText, { fontSize: 32, scale: 0.0105 });
+      labelGraph = replaceTextSprite(labelGraph, graphLabelText, {
         fontSize: 32,
         color: '#fde68a',
         borderColor: 'rgba(251, 191, 36, 0.45)',
@@ -1220,10 +1653,23 @@ export default {
       incidentGlow.material.color.setHex(beamColorHex);
     }
     if (centerAxisRay) {
+      centerAxisRay.visible = !isHair;
       centerAxisRay.setEndpoints(
         new THREE.Vector3(SLIT_X + 0.08, axisY, 0),
         new THREE.Vector3(screenX - 0.02, axisY, 0)
       );
+    }
+    if (undiffractedBeam) {
+      if (isHair) {
+        undiffractedBeam.setEndpoints(
+          new THREE.Vector3(SLIT_X + 0.08, axisY, 0),
+          new THREE.Vector3(screenX - 0.02, axisY, 0),
+          0.92,
+          beamColorHex
+        );
+      } else {
+        undiffractedBeam.visible = false;
+      }
     }
     if (labelScreen) {
       labelScreen.position.set(screenX, axisY + 2.68, 0);
@@ -1233,75 +1679,119 @@ export default {
     const lambdaEffNm = isWhite ? WHITE_REF_NM : wavelength;
     const lambdaM = lambdaEffNm * 1e-9;
     const aM = a * 1e-3;
+    const aUm = Math.round(a * 1000);
     const factor = isCircular ? 1.22 : 1.0;
     const sinTheta1 = (factor * lambdaM) / aM;
     const hasFirstMin = sinTheta1 < 0.999;
     const theta1Deg = hasFirstMin ? radToDeg(Math.asin(sinTheta1)) : NaN;
     const minPosMm = hasFirstMin ? (D * sinTheta1 / Math.sqrt(1 - sinTheta1 * sinTheta1)) * 1000 : NaN;
     const centralWidthMm = Number.isFinite(minPosMm) ? 2 * minPosMm : NaN;
+    const minimaSpacingMm = ((lambdaM * D) / aM) * 1000;
 
     const whiteNorm = isWhite ? computeWhiteNormalization() : null;
 
     // Render aperture decal, 512×512 viewing screen, fan cone, 3D XZ graph, and Lab Graph drawer
     drawApertureDecal(apertureShape, sourceMode, a, monoRgb);
-    drawViewingScreen(params, monoRgb, whiteNorm);
+    drawViewingScreen(params, monoRgb, whiteNorm, minPosMm);
     updateDiffractionFan(params, beamColorHex, screenX, minPosMm);
     updateGraph3D(params, monoRgb, whiteNorm, screenX, minPosMm);
-    updateLabGraphDrawer(params, monoRgb, whiteNorm, minPosMm);
+    updateLabGraphDrawer(params, monoRgb, whiteNorm, minPosMm, minimaSpacingMm);
 
     // Update HUD readouts
     if (uiRef && typeof uiRef.setHUD === 'function') {
       const formulaLatex = isCircular
         ? 'I(r) = I_0 \\left(\\frac{2 J_1(x)}{x}\\right)^2, \\quad \\sin\\theta_1 \\approx \\frac{1.22\\lambda}{d_{\\text{ap}}}'
-        : 'I(y) = I_0 \\operatorname{sinc}^2\\!\\left(\\frac{\\pi a \\sin\\theta}{\\lambda}\\right), \\quad a\\sin\\theta_m = m\\lambda';
+        : isHair
+          ? 'a\\sin\\theta_m = m\\lambda, \\quad a_{\\text{hair}} \\approx \\frac{\\lambda D}{\\Delta y}'
+          : 'I(y) = I_0 \\operatorname{sinc}^2\\!\\left(\\frac{\\pi a \\sin\\theta}{\\lambda}\\right), \\quad a\\sin\\theta_m = m\\lambda';
       const formulaText = isCircular
         ? 'I(r) = I₀ [2 J₁(x) / x]²,  sinθ₁ ≈ 1.22λ / d_ap'
-        : 'I(y) = I₀ sinc²(πa sinθ / λ),  a sinθₘ = mλ';
+        : isHair
+          ? 'a sinθₘ = mλ,  a_hair ≈ λD / Δy  (Babinet)'
+          : 'I(y) = I₀ sinc²(πa sinθ / λ),  a sinθₘ = mλ';
 
       let note = '';
       if (isCircular) {
         note = isWhite
           ? `Rayleigh criterion: 1st dark ring at sinθ₁ = 1.22λ/d_ap (ref λ = ${WHITE_REF_NM} nm). Longer wavelengths diffract farther, creating rainbow rings.`
           : 'Airy disk contains ~84% of total diffracted energy inside the first dark ring (r₁ = 1.22λD / d_ap).';
+      } else if (isHair) {
+        note = isWhite
+          ? `Babinet’s Principle (white light): the undiffracted central beam stays blazing white while complementary hair diffraction places dark minima at yₘ = mλD/a (ref λ = ${WHITE_REF_NM} nm, hair Ø = ${aUm} µm).`
+          : `Babinet’s Principle: a thin hair of diameter ${aUm} µm creates the exact same dark minima (a sinθₘ = mλ) as a single slit of width a, plus a bright undiffracted central laser core. Measuring minima spacing Δy directly yields hair thickness a = λD/Δy.`;
       } else {
         note = isWhite
           ? `White light central max stays bright white; shorter blue wavelengths bend less than red (ref λ = ${WHITE_REF_NM} nm for y₁).`
           : 'Central maximum is twice as wide as each secondary maximum (W = 2λD / a).';
       }
 
+      const badge = isCircular
+        ? { text: 'Airy Disk (1.22λ/D)', tone: 'warn' }
+        : isHair
+          ? { text: 'Babinet Hair Micrometer', tone: 'good' }
+          : { text: 'Rectangular Slit', tone: 'info' };
+
+      const metrics = isHair
+        ? [
+            {
+              label: 'Hair Ø',
+              value: `${aUm} µm`,
+              tone: 'accent',
+            },
+            {
+              label: '1st Min y₁',
+              value: Number.isFinite(minPosMm) ? `${minPosMm.toFixed(2)} mm` : '> 90°',
+            },
+            {
+              label: 'Minima Δy',
+              value: Number.isFinite(minimaSpacingMm) ? `${minimaSpacingMm.toFixed(2)} mm` : '—',
+            },
+            {
+              label: 'θ₁',
+              value: Number.isFinite(theta1Deg) ? `${theta1Deg.toFixed(2)}°` : '—',
+            },
+            {
+              label: isWhite ? 'Source' : 'λ',
+              value: isWhite ? 'White (25λ)' : `${Math.round(wavelength)} nm`,
+            },
+            {
+              label: 'D',
+              value: `${D.toFixed(2)} m`,
+            },
+          ]
+        : [
+            {
+              label: isCircular ? '1st Min r₁' : '1st Min y₁',
+              value: Number.isFinite(minPosMm) ? `${minPosMm.toFixed(2)} mm` : '> 90°',
+              tone: 'accent',
+            },
+            {
+              label: 'Central Width',
+              value: Number.isFinite(centralWidthMm) ? `${centralWidthMm.toFixed(2)} mm` : '> 90°',
+            },
+            {
+              label: 'θ₁',
+              value: Number.isFinite(theta1Deg) ? `${theta1Deg.toFixed(2)}°` : '—',
+            },
+            {
+              label: isCircular ? 'Dia d_ap' : 'Width a',
+              value: `${a.toFixed(3)} mm`,
+            },
+            {
+              label: isWhite ? 'Source' : 'λ',
+              value: isWhite ? 'White (25λ)' : `${Math.round(wavelength)} nm`,
+            },
+            {
+              label: 'D',
+              value: `${D.toFixed(2)} m`,
+            },
+          ];
+
       uiRef.setHUD({
         formulaLatex,
         formulaText,
-        badge: isCircular
-          ? { text: 'Airy Disk (1.22λ/D)', tone: 'warn' }
-          : { text: 'Rectangular Slit', tone: 'info' },
-        metrics: [
-          {
-            label: isCircular ? '1st Min r₁' : '1st Min y₁',
-            value: Number.isFinite(minPosMm) ? `${minPosMm.toFixed(2)} mm` : '> 90°',
-            tone: 'accent',
-          },
-          {
-            label: 'Central Width',
-            value: Number.isFinite(centralWidthMm) ? `${centralWidthMm.toFixed(2)} mm` : '> 90°',
-          },
-          {
-            label: 'θ₁',
-            value: Number.isFinite(theta1Deg) ? `${theta1Deg.toFixed(2)}°` : '—',
-          },
-          {
-            label: isCircular ? 'Dia d_ap' : 'Width a',
-            value: `${a.toFixed(3)} mm`,
-          },
-          {
-            label: isWhite ? 'Source' : 'λ',
-            value: isWhite ? 'White (25λ)' : `${Math.round(wavelength)} nm`,
-          },
-          {
-            label: 'D',
-            value: `${D.toFixed(2)} m`,
-          },
-        ],
+        badge,
+        metrics,
         note,
       });
     }
@@ -1330,6 +1820,7 @@ export default {
     screenObj = null;
     incidentBeam = null;
     incidentGlow = null;
+    undiffractedBeam = null;
     fanMesh = null;
     centerAxisRay = null;
     minRayPos = null;

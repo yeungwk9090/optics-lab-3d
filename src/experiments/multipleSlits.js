@@ -17,6 +17,7 @@ const SLIT_X = -3.2;
 const SCREEN_WIDTH = 7.4;
 const SCREEN_HEIGHT = 3.8;
 const Y_MAX_METERS = 0.025; // ±25 mm physical viewing screen half-width
+const PROBE_Y_MAX_MM = 20.0; // ±20.0 mm interactive probe travel range
 
 const SCREEN_TEX_W = 1024;
 const SCREEN_TEX_H = 512;
@@ -58,8 +59,526 @@ function yMetersToZ(yMeters) {
   return (yMeters / Y_MAX_METERS) * (SCREEN_WIDTH / 2);
 }
 
+function zToYMeters(z) {
+  return (z / (SCREEN_WIDTH / 2)) * Y_MAX_METERS;
+}
+
 function screenOffsetFromD(D) {
   return 3.2 + ((D - 0.5) / 2.5) * 6.8;
+}
+
+/**
+ * Compute exact N-slit electric-field phasor chain and intensities at probe position y_P.
+ * Uses 550 nm green reference wavelength in White Light mode for the phasor polygon,
+ * while also returning the exact plotted curve intensity (23-sample spectral mean in white mode)
+ * so the 3D XZ curve dot and Lab Graph point sit precisely on the rendered curve.
+ */
+function computeProbePhasor(params) {
+  const { N, d, a, wavelength, D, showEnvelope, sourceMode, probeY } = params;
+  const isWhite = sourceMode === 'white';
+  const yPMeters = probeY * 1e-3;
+  const dMeters = d * 1e-3;
+  const aMeters = a * 1e-3;
+  const refLambdaNm = isWhite ? WHITE_REF_NM : wavelength;
+  const refLambdaMeters = refLambdaNm * 1e-9;
+
+  const sinThetaP = yPMeters / Math.hypot(yPMeters, D);
+  const deltaPhi = (2 * Math.PI * dMeters * sinThetaP) / refLambdaMeters; // Δφ = 2β
+  const beta = deltaPhi * 0.5;
+
+  // Build head-to-tail phasor chain vertices in mathematical (x, y) coords (unit length E_0 = 1)
+  const vertices = [{ x: 0, y: 0 }];
+  let cx = 0;
+  let cy = 0;
+  for (let k = 0; k < N; k += 1) {
+    const ang = k * deltaPhi;
+    cx += Math.cos(ang);
+    cy += Math.sin(ang);
+    vertices.push({ x: cx, y: cy });
+  }
+
+  const rawAmpRatio = Math.hypot(cx, cy) / N;
+  const ampRatio = rawAmpRatio < 1e-6 ? 0 : Math.min(1, rawAmpRatio);
+  const interferenceI = ampRatio * ampRatio;
+  const envVal = singleSlitEnvelope(sinThetaP, aMeters, refLambdaMeters);
+  const phasorI = showEnvelope ? interferenceI * envVal : interferenceI;
+
+  let curveI = phasorI;
+  if (isWhite) {
+    let sumI = 0;
+    for (let k = 0; k < WHITE_SPECTRAL_COUNT; k += 1) {
+      sumI += multipleSlitIntensity(
+        sinThetaP,
+        N,
+        dMeters,
+        aMeters,
+        WHITE_SAMPLES[k].lambdaM,
+        showEnvelope
+      );
+    }
+    curveI = sumI / WHITE_SPECTRAL_COUNT;
+  }
+
+  // Classify interference state cleanly for pedagogical feedback
+  const fracOrder = Math.abs(beta / Math.PI - Math.round(beta / Math.PI));
+  let statusText = 'PARTIAL';
+  let statusColor = '#7dd3fc';
+  let badgeTone = '';
+  if (ampRatio >= 0.94) {
+    statusText = 'PRINCIPAL MAX';
+    statusColor = '#4ade80';
+    badgeTone = 'infinity';
+  } else if (ampRatio <= 0.055) {
+    statusText = 'MIN (CLOSED)';
+    statusColor = '#f87171';
+    badgeTone = 'virtual';
+  } else if (fracOrder > 1 / N) {
+    statusText = 'SUBSIDIARY';
+    statusColor = '#fbbf24';
+    badgeTone = '';
+  } else {
+    statusText = 'PRINCIPAL LOBE';
+    statusColor = '#7dd3fc';
+    badgeTone = 'real';
+  }
+
+  return {
+    yPMeters,
+    sinThetaP,
+    refLambdaNm,
+    deltaPhi,
+    deltaPhiDeg: (deltaPhi * 180) / Math.PI,
+    deltaPhiPi: deltaPhi / Math.PI,
+    vertices,
+    resX: cx,
+    resY: cy,
+    ampRatio,
+    interferenceI,
+    envVal,
+    phasorI,
+    curveI,
+    statusText,
+    statusColor,
+    badgeTone,
+  };
+}
+
+function drawVectorArrowhead(ctx, x1, y1, x2, y2, headLen, headHalfW, fillStyle) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-3) return;
+  const ux = dx / len;
+  const uy = dy / len;
+  const px = -uy;
+  const py = ux;
+  const bx = x2 - ux * headLen;
+  const by = y2 - uy * headLen;
+
+  ctx.fillStyle = fillStyle;
+  ctx.beginPath();
+  ctx.moveTo(x2, y2);
+  ctx.lineTo(bx + px * headHalfW, by + py * headHalfW);
+  ctx.lineTo(bx - px * headHalfW, by - py * headHalfW);
+  ctx.closePath();
+  ctx.fill();
+}
+
+/**
+ * Draw crisp live Phasor Vector Addition Polygon inside the 220x170 preview canvas.
+ * Shows all N individual electric-field phasor arrows (E_1 ... E_N) added head-to-tail
+ * plus the bold glowing amber resultant vector E_res from start to tip.
+ */
+function drawPhasorPolygonCanvas(ctx, w, h, probeData, params, rgb) {
+  const { N, probeY, sourceMode } = params;
+  const isWhite = sourceMode === 'white';
+  const { vertices, resX, resY, deltaPhi, ampRatio, statusText, statusColor } = probeData;
+
+  ctx.save();
+  ctx.clearRect(0, 0, w, h);
+
+  // Deep instrument panel background
+  const bg = ctx.createRadialGradient(w * 0.5, h * 0.52, 8, w * 0.5, h * 0.52, w * 0.72);
+  bg.addColorStop(0, '#0a1326');
+  bg.addColorStop(1, '#040812');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle top bar & bottom gauge margins
+  const topPad = 24;
+  const botPad = 22;
+  const sidePad = 16;
+  const drawW = w - sidePad * 2;
+  const drawH = h - topPad - botPad;
+  const viewCx = w * 0.5;
+  const viewCy = topPad + drawH * 0.5;
+
+  // Faint instrument grid lines
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(sidePad - 6, viewCy);
+  ctx.lineTo(w - sidePad + 6, viewCy);
+  ctx.moveTo(viewCx, topPad - 2);
+  ctx.lineTo(viewCx, h - botPad + 2);
+  ctx.stroke();
+
+  // Compute polygon bounding box in phasor units (y flipped for canvas)
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i <= N; i += 1) {
+    const vx = vertices[i].x;
+    const vy = -vertices[i].y;
+    if (vx < minX) minX = vx;
+    if (vx > maxX) maxX = vx;
+    if (vy < minY) minY = vy;
+    if (vy > maxY) maxY = vy;
+  }
+  const bw = Math.max(0, maxX - minX);
+  const bh = Math.max(0, maxY - minY);
+
+  // Smooth bounded scaling: keeps straight-line N*E_0 = full width, regular N-gons crisp,
+  // and gently boosts tiny high-N star polygons without jumpy discontinuities
+  const baseScale = (drawW - 10) / N;
+  const rawExtent = Math.max(bw, bh) * baseScale;
+  const targetExtent = 74;
+  let scale = baseScale;
+  if (rawExtent < targetExtent) {
+    const needed = targetExtent / Math.max(Math.max(bw, bh), 0.75);
+    const maxBoost = Math.min(baseScale * 4.5, 58);
+    const t = Math.min(1, (targetExtent - rawExtent) / 30);
+    const smoothT = t * t * (3 - 2 * t);
+    scale = baseScale + smoothT * Math.max(0, Math.min(needed, maxBoost) - baseScale);
+  }
+  const fitW = bw > 1e-4 ? (drawW - 10) / bw : scale;
+  const fitH = bh > 1e-4 ? (drawH - 22) / bh : scale;
+  scale = Math.min(scale, fitW, fitH);
+  const zoomFactor = scale / baseScale;
+
+  // Detect antiparallel zig-zag (Δφ ≈ ±π) so overlapping reversed arrows remain individually visible
+  const cosDPhi = Math.cos(deltaPhi);
+  const sinDPhi = Math.sin(deltaPhi);
+  const antiBlend = cosDPhi < -0.97 ? Math.min(1, (-0.97 - cosDPhi) / 0.028) : 0;
+  const staggerStep = antiBlend * Math.min(4.6, 30 / Math.max(2, N));
+  const totalStaggerH = staggerStep * (N - 1);
+
+  // Detect near-collinear aligned state (principal max) so E_res offsets cleanly below chain
+  const maxArcDevPx = bh * scale;
+  const resPx = Math.hypot(resX, resY) * scale;
+  const alignedBlend =
+    cosDPhi > 0.9 && ampRatio > 0.85 && resPx > 14 && maxArcDevPx < 10
+      ? Math.max(0, 1 - maxArcDevPx / 10)
+      : 0;
+  const parallelOffsetDir = sinDPhi < -1e-4 ? -1 : 1; // push away from curve bow
+  const resParallelOffsetY =
+    antiBlend > 0.25
+      ? totalStaggerH * 0.5 + 14
+      : alignedBlend * 14 * parallelOffsetDir;
+
+  // Center polygon visually inside viewport (accounting for any collinear resultant strip)
+  const polyMidX = (minX + maxX) * 0.5;
+  const polyMidY = (minY + maxY) * 0.5;
+  const originX = viewCx - polyMidX * scale;
+  const originY =
+    viewCy -
+    polyMidY * scale -
+    (antiBlend > 0.25 ? 6 : alignedBlend * 6 * parallelOffsetDir);
+
+  // Screen-space vertex coordinates (with optional vertical ladder stagger at Δφ ≈ ±π)
+  const pts = new Array(N + 1);
+  for (let i = 0; i <= N; i += 1) {
+    const sx = originX + vertices[i].x * scale;
+    const sy = originY - vertices[i].y * scale;
+    pts[i] = { x: sx, y: sy };
+  }
+
+  // Brightened phasor color (vivid emerald green for 550 nm ref in White Light mode)
+  const arrowR = isWhite ? 74 : Math.round(Math.min(255, rgb.r255 * 0.72 + 78));
+  const arrowG = isWhite ? 222 : Math.round(Math.min(255, rgb.g255 * 0.72 + 78));
+  const arrowB = isWhite ? 128 : Math.round(Math.min(255, rgb.b255 * 0.72 + 78));
+  const arrowColor = `rgb(${arrowR}, ${arrowG}, ${arrowB})`;
+  const arrowGlowColor = `rgba(${arrowR}, ${arrowG}, ${arrowB}, 0.28)`;
+
+  // Subtle turning-angle Δφ arc at P_1 when geometry is clear
+  const wrappedPhi = Math.atan2(sinDPhi, cosDPhi);
+  const absWrappedDeg = Math.abs((wrappedPhi * 180) / Math.PI);
+  if (N >= 2 && antiBlend < 0.1 && scale >= 14 && absWrappedDeg >= 12 && absWrappedDeg <= 165) {
+    const p1 = pts[1];
+    const extLen = Math.min(22, scale * 0.55);
+    const arcR = Math.min(13, scale * 0.38);
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([2, 2]);
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p1.x + extLen, p1.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.75)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    // Canvas angles: 0 is +x, -wrappedPhi is rotated direction
+    ctx.arc(p1.x, p1.y, arcR, 0, -wrappedPhi, wrappedPhi > 0);
+    ctx.stroke();
+
+    if (N <= 9 && arcR >= 9) {
+      const midAng = -wrappedPhi * 0.5;
+      ctx.fillStyle = 'rgba(125, 211, 252, 0.9)';
+      ctx.font = "600 8px 'JetBrains Mono', monospace";
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('Δφ', p1.x + Math.cos(midAng) * (arcR + 8), p1.y + Math.sin(midAng) * (arcR + 8));
+    }
+    ctx.restore();
+  }
+
+  // Draw all N individual head-to-tail electric-field phasor arrows (E_1 ... E_N)
+  const headLen = Math.max(4.0, Math.min(7.5, scale * 0.28));
+  const headHalfW = headLen * 0.45;
+  const lineW = N > 12 ? 1.45 : 1.85;
+
+  for (let k = 0; k < N; k += 1) {
+    const yOff = antiBlend > 0 ? (k - (N - 1) * 0.5) * staggerStep : 0;
+    const x1 = pts[k].x;
+    const y1 = pts[k].y + yOff;
+    const x2 = pts[k + 1].x;
+    const y2 = pts[k + 1].y + yOff;
+    const segLen = Math.hypot(x2 - x1, y2 - y1);
+
+    // Soft glow stroke
+    ctx.strokeStyle = arrowGlowColor;
+    ctx.lineWidth = lineW + 2.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+
+    // Crisp arrow shaft (shortened slightly before tip so arrowhead stays sharp)
+    const trim = segLen > headLen + 1.5 ? headLen * 0.72 : 0;
+    const sx2 = segLen > 1e-3 ? x2 - ((x2 - x1) / segLen) * trim : x2;
+    const sy2 = segLen > 1e-3 ? y2 - ((y2 - y1) / segLen) * trim : y2;
+
+    ctx.strokeStyle = arrowColor;
+    ctx.lineWidth = lineW;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(sx2, sy2);
+    ctx.stroke();
+
+    drawVectorArrowhead(ctx, x1, y1, x2, y2, headLen, headHalfW, arrowColor);
+
+    // Subtle joint dots & concise E_k labels when uncrowded
+    if (k > 0 && antiBlend < 0.25) {
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.75)';
+      ctx.beginPath();
+      ctx.arc(x1, y1, N > 12 ? 1.3 : 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const showLabel =
+      antiBlend < 0.25 &&
+      ((N <= 5 && scale >= 20) || (N > 5 && scale >= 12 && (k === 0 || k === N - 1)));
+    if (showLabel) {
+      const mx = (x1 + x2) * 0.5;
+      const my = (y1 + y2) * 0.5;
+      // Offset label slightly outward from polygon center
+      let nx = -(y2 - y1) / Math.max(1e-3, segLen);
+      let ny = (x2 - x1) / Math.max(1e-3, segLen);
+      if (alignedBlend > 0.5) {
+        nx = 0;
+        ny = -parallelOffsetDir;
+      } else {
+        const toCenterX = viewCx - mx;
+        const toCenterY = viewCy - my;
+        if (nx * toCenterX + ny * toCenterY > 0) {
+          nx = -nx;
+          ny = -ny;
+        }
+      }
+      const lblOff = N <= 5 ? 9.5 : 8.5;
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
+      ctx.font = "600 8.5px 'JetBrains Mono', monospace";
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`E${k + 1}`, mx + nx * lblOff, my + ny * lblOff);
+    }
+  }
+
+  // Start point marker (P_0)
+  const startY = pts[0].y + (antiBlend > 0 ? -(N - 1) * 0.5 * staggerStep : 0);
+  ctx.fillStyle = '#0f172a';
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(pts[0].x, startY, 2.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Bold glowing amber Resultant Vector E_res (from start to tip)
+  const rStartX = pts[0].x;
+  const rStartY = antiBlend > 0.25 ? originY + resParallelOffsetY : pts[0].y + resParallelOffsetY;
+  const rEndX = antiBlend > 0.25 ? pts[0].x + resX * scale : pts[N].x;
+  const rEndY =
+    antiBlend > 0.25 ? originY + resParallelOffsetY - resY * scale : pts[N].y + resParallelOffsetY;
+  const drawnResLen = Math.hypot(rEndX - rStartX, rEndY - rStartY);
+
+  if (drawnResLen >= 3.5) {
+    // Dashed bracket drops when resultant is offset parallel to a flat/antiparallel chain
+    if (Math.abs(resParallelOffsetY) > 2.5) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 2]);
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, startY);
+      ctx.lineTo(rStartX, rStartY);
+      const tipY = pts[N].y + (antiBlend > 0 ? (N - 1) * 0.5 * staggerStep : 0);
+      ctx.moveTo(pts[N].x, tipY);
+      ctx.lineTo(rEndX, rEndY);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Multi-pass glowing amber resultant shaft
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.24)';
+    ctx.lineWidth = 7.5;
+    ctx.beginPath();
+    ctx.moveTo(rStartX, rStartY);
+    ctx.lineTo(rEndX, rEndY);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
+    ctx.lineWidth = 4.2;
+    ctx.beginPath();
+    ctx.moveTo(rStartX, rStartY);
+    ctx.lineTo(rEndX, rEndY);
+    ctx.stroke();
+
+    const rHeadLen = Math.min(9.5, Math.max(5.5, drawnResLen * 0.34));
+    const rHeadHalfW = rHeadLen * 0.48;
+    const rTrim = drawnResLen > rHeadLen + 1.5 ? rHeadLen * 0.72 : 0;
+    const rx2 = rEndX - ((rEndX - rStartX) / drawnResLen) * rTrim;
+    const ry2 = rEndY - ((rEndY - rStartY) / drawnResLen) * rTrim;
+
+    ctx.strokeStyle = '#fde047';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(rStartX, rStartY);
+    ctx.lineTo(rx2, ry2);
+    ctx.stroke();
+
+    drawVectorArrowhead(ctx, rStartX, rStartY, rEndX, rEndY, rHeadLen, rHeadHalfW, '#fde047');
+
+    // Crisp E_res label
+    const rmx = (rStartX + rEndX) * 0.5;
+    const rmy = (rStartY + rEndY) * 0.5;
+    const rLabel = ampRatio >= 0.96 ? `E_res = ${N}E₀` : 'E_res';
+    let lx = rmx;
+    let ly = rmy;
+    if (Math.abs(resParallelOffsetY) > 2.5) {
+      ly += resParallelOffsetY >= 0 ? 11 : -11;
+    } else {
+      let nx = -(rEndY - rStartY) / drawnResLen;
+      let ny = (rEndX - rStartX) / drawnResLen;
+      // Place E_res label gently away from polygon midpoint
+      if (nx * (viewCx - rmx) + ny * (viewCy - rmy) > 0) {
+        nx = -nx;
+        ny = -ny;
+      }
+      lx += nx * 10;
+      ly += ny * 10;
+    }
+    lx = Math.max(30, Math.min(w - 30, lx));
+    ly = Math.max(topPad + 7, Math.min(h - botPad - 7, ly));
+    ctx.fillStyle = '#fde68a';
+    ctx.font = "700 9px 'JetBrains Mono', monospace";
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(rLabel, lx, ly);
+  } else {
+    // Closed polygon destructive minimum: glowing closure ring at P_0 = P_N
+    const cxZero = rStartX;
+    const cyZero = antiBlend > 0.25 ? originY + resParallelOffsetY : pts[0].y;
+    ctx.strokeStyle = 'rgba(248, 113, 113, 0.45)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(cxZero, cyZero, 6.5, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#fca5a5';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(cxZero, cyZero, 4.5, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = '#fca5a5';
+    ctx.font = "700 9px 'JetBrains Mono', monospace";
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const lblY = cyZero + 14 < h - botPad - 5 ? cyZero + 14 : cyZero - 13;
+    ctx.fillText('E_res ≈ 0', Math.max(32, Math.min(w - 32, cxZero)), lblY);
+  }
+
+  // Top telemetry strip inside canvas
+  ctx.fillStyle = 'rgba(10, 17, 32, 0.72)';
+  ctx.fillRect(0, 0, w, 19);
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, 19.5);
+  ctx.lineTo(w, 19.5);
+  ctx.stroke();
+
+  const ySign = probeY > 0.04 ? '+' : probeY < -0.04 ? '−' : '';
+  ctx.fillStyle = '#fcd34d';
+  ctx.font = "700 9px 'JetBrains Mono', monospace";
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`y_P = ${ySign}${Math.abs(probeY).toFixed(1)} mm`, 7, 10);
+
+  ctx.fillStyle = statusColor;
+  ctx.font = "700 8.5px 'JetBrains Mono', monospace";
+  ctx.textAlign = 'right';
+  ctx.fillText(statusText, w - 7, 10);
+
+  // Bottom amplitude gauge strip (|E_res| / N E_0)
+  const barX = 8;
+  const barY = h - 11;
+  const barW = zoomFactor > 1.12 ? w - 62 : w - 16;
+  const barH = 4.5;
+
+  ctx.fillStyle = 'rgba(30, 41, 59, 0.85)';
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW, barH, 2.5);
+  ctx.fill();
+
+  const fillW = Math.max(ampRatio > 0.005 ? 3 : 0, barW * ampRatio);
+  if (fillW > 0) {
+    const barGrad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+    barGrad.addColorStop(0, '#f59e0b');
+    barGrad.addColorStop(1, '#fde047');
+    ctx.fillStyle = barGrad;
+    ctx.beginPath();
+    ctx.roundRect(barX, barY, fillW, barH, 2.5);
+    ctx.fill();
+  }
+
+  if (zoomFactor > 1.12) {
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.78)';
+    ctx.font = "600 8px 'JetBrains Mono', monospace";
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`zoom ×${zoomFactor.toFixed(1)}`, w - 7, barY + 2);
+  }
+
+  ctx.restore();
 }
 
 /**
@@ -745,6 +1264,18 @@ let screenLabel = null;
 let graphLabel = null;
 let lastLabelN = null;
 
+// Interactive Screen Probe Pin P + XZ Curve Indicator Dot + Pattern Cache
+let probePinGroup = null;
+let probeDragMesh = null;
+let probeHaloMesh = null;
+let probeLabel = null;
+let probeGraphDot = null;
+let probeGraphHalo = null;
+let probeGraphLineGeom = null;
+let probeGraphLine = null;
+let lastPatternKey = null;
+let cachedPatternData = null;
+
 function updateSlitLabel(N) {
   if (lastLabelN === N && slitLabel) return;
   lastLabelN = N;
@@ -790,6 +1321,7 @@ const experiment = {
     a: 0.03,
     wavelength: 520,
     D: 1.4,
+    probeY: 0.0,
     showEnvelope: true,
   },
   controls: [
@@ -854,6 +1386,17 @@ const experiment = {
       decimals: 2,
     },
     {
+      key: 'probeY',
+      type: 'range',
+      label: 'Probe Position y_P',
+      min: -20.0,
+      max: 20.0,
+      step: 0.1,
+      unit: 'mm',
+      decimals: 1,
+      hint: 'Move probe P across screen to see how N electric-field phasor arrows add head-to-tail!',
+    },
+    {
       key: 'showEnvelope',
       type: 'toggle',
       label: 'Show Diffraction Envelope',
@@ -864,6 +1407,8 @@ const experiment = {
   async init(scene, ui) {
     uiRef = ui;
     lastLabelN = null;
+    lastPatternKey = null;
+    cachedPatternData = null;
     rootGroup = new THREE.Group();
     rootGroup.name = 'multipleSlitsExperiment';
     scene.add(rootGroup);
@@ -1096,6 +1641,162 @@ const experiment = {
       scale: 0.0115,
     });
     rootGroup.add(graphLabel);
+
+    // ─── Interactive Glowing Amber 3D Probe Pin P on Viewing Screen ──
+    probePinGroup = new THREE.Group();
+    probePinGroup.name = 'screenProbePinP';
+    rootGroup.add(probePinGroup);
+
+    // Subtle vertical hairline reticle across the fringe band at y_P
+    const reticleMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.011, 0.011, SCREEN_HEIGHT * 0.84, 8),
+      new THREE.MeshBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.45,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    reticleMesh.position.set(-0.012, 0.08, 0);
+    reticleMesh.renderOrder = 13;
+    probePinGroup.add(reticleMesh);
+
+    // Contact point dot + subtle target ring flush on screen face
+    const contactDot = new THREE.Mesh(
+      new THREE.SphereGeometry(0.048, 12, 12),
+      new THREE.MeshBasicMaterial({ color: 0xfde047, toneMapped: false })
+    );
+    contactDot.position.set(-0.014, 0, 0);
+    contactDot.renderOrder = 15;
+    probePinGroup.add(contactDot);
+
+    const contactRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.085, 0.13, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    contactRing.rotation.y = -Math.PI / 2;
+    contactRing.position.set(-0.012, 0, 0);
+    contactRing.renderOrder = 14;
+    probePinGroup.add(contactRing);
+
+    // Sleek amber/gold pointer needle pointing +X onto the viewing screen face
+    const pinNeedle = new THREE.Mesh(
+      new THREE.ConeGeometry(0.07, 0.28, 16),
+      new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0xd97706,
+        emissiveIntensity: 0.65,
+        roughness: 0.28,
+        metalness: 0.72,
+      })
+    );
+    pinNeedle.rotation.z = -Math.PI / 2;
+    pinNeedle.position.set(-0.16, 0, 0);
+    pinNeedle.renderOrder = 15;
+    probePinGroup.add(pinNeedle);
+
+    // Glowing amber spherical pinhead handle + soft additive halo
+    const pinHead = new THREE.Mesh(
+      new THREE.SphereGeometry(0.095, 16, 16),
+      new THREE.MeshBasicMaterial({ color: 0xfbbf24, toneMapped: false })
+    );
+    pinHead.position.set(-0.31, 0, 0);
+    pinHead.renderOrder = 16;
+    probePinGroup.add(pinHead);
+
+    probeHaloMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.19, 16, 16),
+      new THREE.MeshBasicMaterial({
+        color: 0xf59e0b,
+        transparent: true,
+        opacity: 0.34,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    probeHaloMesh.position.set(-0.31, 0, 0);
+    probeHaloMesh.renderOrder = 14;
+    probePinGroup.add(probeHaloMesh);
+
+    // Crisp compact floating amber 'P' sprite badge
+    probeLabel = createTextSprite('P', {
+      fontSize: 32,
+      color: '#fde68a',
+      bg: 'rgba(42, 24, 6, 0.88)',
+      borderColor: 'rgba(251, 191, 36, 0.82)',
+      paddingX: 11,
+      paddingY: 5,
+      scale: 0.0095,
+    });
+    probeLabel.position.set(-0.42, 0.38, 0);
+    probeLabel.renderOrder = 18;
+    probePinGroup.add(probeLabel);
+
+    // Generous invisible raycast collider for direct 3D & 2D screen-plane dragging
+    probeDragMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1.0, SCREEN_HEIGHT * 0.92, 0.95),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.0,
+        depthWrite: false,
+      })
+    );
+    probeDragMesh.position.set(-0.22, 0, 0);
+    probeDragMesh.name = 'dragHandle_probeP';
+    probeDragMesh.userData.dragId = 'probeP';
+    probeDragMesh.renderOrder = -1;
+    probePinGroup.add(probeDragMesh);
+
+    // ─── Tiny Glowing Amber Indicator Dot & Guide on XZ Intensity Curve
+    probeGraphLineGeom = new THREE.BufferGeometry();
+    probeGraphLineGeom.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array(6), 3)
+    );
+    probeGraphLine = new THREE.Line(
+      probeGraphLineGeom,
+      new THREE.LineBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.58,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    probeGraphLine.position.y = AXIS_Y + 0.056;
+    probeGraphLine.renderOrder = 14;
+    graphGroup.add(probeGraphLine);
+
+    probeGraphDot = new THREE.Mesh(
+      new THREE.SphereGeometry(0.068, 14, 14),
+      new THREE.MeshBasicMaterial({ color: 0xfbbf24, toneMapped: false })
+    );
+    probeGraphDot.renderOrder = 16;
+    graphGroup.add(probeGraphDot);
+
+    probeGraphHalo = new THREE.Mesh(
+      new THREE.SphereGeometry(0.135, 14, 14),
+      new THREE.MeshBasicMaterial({
+        color: 0xf59e0b,
+        transparent: true,
+        opacity: 0.38,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    probeGraphHalo.renderOrder = 15;
+    graphGroup.add(probeGraphHalo);
   },
 
   update(params) {
@@ -1108,189 +1809,195 @@ const experiment = {
     const a = Math.max(0.01, Number(params.a ?? 0.03));
     const wavelength = Math.max(380, Math.min(700, Number(params.wavelength ?? 520)));
     const D = Math.max(0.5, Math.min(3.0, Number(params.D ?? 1.4)));
+    const probeY = Math.max(
+      -PROBE_Y_MAX_MM,
+      Math.min(PROBE_Y_MAX_MM, Number(params.probeY ?? 0.0))
+    );
     const showEnvelope = Boolean(params.showEnvelope);
 
-    const safeParams = { sourceMode, N, d, a, wavelength, D, showEnvelope };
+    const safeParams = { sourceMode, N, d, a, wavelength, D, probeY, showEnvelope };
     const rgb = isWhite ? WHITE_RGB : wavelengthToRGB(wavelength);
     const beamHex = isWhite ? WHITE_HEX : rgb.hex;
 
-    // Move screen and graph synchronously along X according to D
     const screenOffset = screenOffsetFromD(D);
     const screenX = SLIT_X + screenOffset;
-    screenObj.position.x = screenX;
-    graphGroup.position.x = screenX + GRAPH_OFFSET_X;
-
-    // Update floating labels
-    updateSlitLabel(N);
-    screenLabel.position.set(screenX, AXIS_Y + 2.42, 0);
-    graphLabel.position.set(screenX + GRAPH_OFFSET_X + GRAPH_DEPTH * 0.5, AXIS_Y + 0.35, -SCREEN_WIDTH / 2 - 0.58);
-
-    // Update laser emitter color & incoming collimated beam
-    if (typeof laserObj.userData.setColor === 'function') {
-      laserObj.userData.setColor(beamHex);
-    }
-    const apertureOffset = laserObj.userData.apertureOffset ?? new THREE.Vector3(1.27, AXIS_Y, 0);
-    const beamStart = new THREE.Vector3(LASER_X + apertureOffset.x, AXIS_Y, 0);
-    const beamEnd = new THREE.Vector3(SLIT_X - 0.06, AXIS_Y, 0);
-    incomingRay.setEndpoints(beamStart, beamEnd, 1.0, beamHex);
-
-    // Update diverging fan cone geometry from slit array to screen face
-    const fanAttr = fanGeom.attributes.position;
-    const slitSpanHalf = Math.min(0.95, 0.25 + N * 0.035);
     const screenFaceX = screenX - 0.018;
-    const screenHalf = SCREEN_WIDTH / 2;
-    fanAttr.setXYZ(0, SLIT_X + 0.078, AXIS_Y, -slitSpanHalf);
-    fanAttr.setXYZ(1, SLIT_X + 0.078, AXIS_Y, slitSpanHalf);
-    fanAttr.setXYZ(2, screenFaceX, AXIS_Y, -screenHalf);
-    fanAttr.setXYZ(3, screenFaceX, AXIS_Y, screenHalf);
-    fanAttr.needsUpdate = true;
-    fanGeom.computeBoundingSphere();
-    fanMat.color.setHex(beamHex);
-    fanMat.opacity = isWhite ? 0.26 : 0.42;
-
-    // Compute exact high-resolution interference samples & principal maxima
-    const { samples, principalOrders } = buildSampleData(safeParams);
-
-    // Update slit plate decal & viewing screen pattern
-    drawSlitPlateCanvas(slitCanvas, N, d, a, rgb);
-    slitTex.needsUpdate = true;
-
-    drawViewingScreenCanvas(screenCanvas, safeParams, rgb, principalOrders);
-    screenTex.needsUpdate = true;
-
-    // Update synchronized horizontal XZ intensity graph
-    const count = samples.length;
-    const fillPosAttr = fillGeom.attributes.position;
-    const fillColAttr = fillGeom.attributes.color;
-    const curvePosAttr = curveGeom.attributes.position;
-    const envPosAttr = envelopeGeom.attributes.position;
-
-    // Brightened color for crisp intensity curve line (luminous white in white mode)
-    if (isWhite) {
-      curveMat.color.setHex(WHITE_HEX);
-      fillMat.opacity = 0.48;
-    } else {
-      const brightR = Math.min(1, rgb.r * 0.72 + 0.28);
-      const brightG = Math.min(1, rgb.g * 0.72 + 0.28);
-      const brightB = Math.min(1, rgb.b * 0.72 + 0.28);
-      curveMat.color.setRGB(brightR, brightG, brightB);
-      fillMat.opacity = 0.44;
-    }
-
-    for (let i = 0; i < count; i += 1) {
-      const s = samples[i];
-      const z = yMetersToZ(s.y);
-      const xVal = s.I * GRAPH_DEPTH;
-      const envVal = s.env * GRAPH_DEPTH;
-
-      curvePosAttr.setXYZ(i, xVal, 0, z);
-      envPosAttr.setXYZ(i, envVal, 0, z);
-
-      const baseIdx = i * 2;
-      fillPosAttr.setXYZ(baseIdx, 0, 0, z);
-      fillPosAttr.setXYZ(baseIdx + 1, xVal, 0, z);
-
-      const sr = isWhite ? s.r : rgb.r;
-      const sg = isWhite ? s.g : rgb.g;
-      const sb = isWhite ? s.b : rgb.b;
-      const intensityLift = 0.2 + 0.8 * Math.pow(s.I, 0.55);
-      fillColAttr.setXYZ(baseIdx, sr * 0.12, sg * 0.12, sb * 0.12);
-      fillColAttr.setXYZ(baseIdx + 1, sr * intensityLift, sg * intensityLift, sb * intensityLift);
-    }
-
-    curvePosAttr.needsUpdate = true;
-    curveGeom.setDrawRange(0, count);
-    curveGeom.computeBoundingSphere();
-
-    fillPosAttr.needsUpdate = true;
-    fillColAttr.needsUpdate = true;
-    fillGeom.setDrawRange(0, Math.max(0, (count - 1) * 6));
-    fillGeom.computeBoundingSphere();
-
-    envPosAttr.needsUpdate = true;
-    envelopeGeom.setDrawRange(0, count);
-    envelopeLine.visible = showEnvelope;
-    if (showEnvelope) {
-      envelopeLine.computeLineDistances();
-    }
-    envelopeGeom.computeBoundingSphere();
-
-    // Update principal maximum order rays & graph peak highlight dots
-    const rayStart = new THREE.Vector3(SLIT_X + 0.08, AXIS_Y, 0);
-    const rayEnd = new THREE.Vector3();
-    let poolIdx = 0;
     const dMeters = d * 1e-3;
     const aMeters = a * 1e-3;
 
-    if (!isWhite) {
-      // Sort by |m| so central and low orders always get priority if MAX_ORDER_RAYS is reached
-      const sortedOrders = [...principalOrders].sort((p, q) => Math.abs(p.m) - Math.abs(q.m));
-      for (const ord of sortedOrders) {
-        if (poolIdx >= MAX_ORDER_RAYS) break;
-        const peakI = showEnvelope ? ord.env : 1.0;
-        if (peakI < 0.02) continue;
+    const patternKey = `${sourceMode}|${N}|${d.toFixed(4)}|${a.toFixed(4)}|${wavelength.toFixed(2)}|${D.toFixed(4)}|${showEnvelope ? 1 : 0}`;
+    if (patternKey !== lastPatternKey || !cachedPatternData) {
+      // Move screen and graph synchronously along X according to D
+      screenObj.position.x = screenX;
+      graphGroup.position.x = screenX + GRAPH_OFFSET_X;
 
-        const zPos = yMetersToZ(ord.yM);
-        rayEnd.set(screenFaceX, AXIS_Y, zPos);
+      // Update floating labels
+      updateSlitLabel(N);
+      screenLabel.position.set(screenX, AXIS_Y + 2.42, 0);
+      graphLabel.position.set(screenX + GRAPH_OFFSET_X + GRAPH_DEPTH * 0.5, AXIS_Y + 0.35, -SCREEN_WIDTH / 2 - 0.58);
 
-        const ray = orderRays[poolIdx];
-        const rayOpacity = ord.m === 0 ? 0.58 : Math.min(0.45, 0.12 + 0.36 * peakI);
-        ray.setEndpoints(rayStart, rayEnd, rayOpacity, rgb.hex);
-
-        const dot = orderDots[poolIdx];
-        dot.visible = true;
-        dot.position.set(screenX + GRAPH_OFFSET_X + peakI * GRAPH_DEPTH, AXIS_Y + 0.055, zPos);
-        const dotScale = ord.m === 0 ? 1.15 : 0.72 + 0.35 * peakI;
-        dot.scale.setScalar(dotScale);
-
-        poolIdx += 1;
+      // Update laser emitter color & incoming collimated beam
+      if (typeof laserObj.userData.setColor === 'function') {
+        laserObj.userData.setColor(beamHex);
       }
-    } else {
-      // White central ray (m = 0) + white peak dot on XZ graph
-      const centralRay = orderRays[poolIdx];
-      rayEnd.set(screenFaceX, AXIS_Y, 0);
-      centralRay.setEndpoints(rayStart, rayEnd, 0.72, WHITE_HEX);
+      const apertureOffset = laserObj.userData.apertureOffset ?? new THREE.Vector3(1.27, AXIS_Y, 0);
+      const beamStart = new THREE.Vector3(LASER_X + apertureOffset.x, AXIS_Y, 0);
+      const beamEnd = new THREE.Vector3(SLIT_X - 0.06, AXIS_Y, 0);
+      incomingRay.setEndpoints(beamStart, beamEnd, 1.0, beamHex);
 
-      const centralDot = orderDots[poolIdx];
-      centralDot.visible = true;
-      centralDot.position.set(screenX + GRAPH_OFFSET_X + GRAPH_DEPTH, AXIS_Y + 0.055, 0);
-      centralDot.scale.setScalar(1.18);
-      poolIdx += 1;
+      // Update diverging fan cone geometry from slit array to screen face
+      const fanAttr = fanGeom.attributes.position;
+      const slitSpanHalf = Math.min(0.95, 0.25 + N * 0.035);
+      const screenHalf = SCREEN_WIDTH / 2;
+      fanAttr.setXYZ(0, SLIT_X + 0.078, AXIS_Y, -slitSpanHalf);
+      fanAttr.setXYZ(1, SLIT_X + 0.078, AXIS_Y, slitSpanHalf);
+      fanAttr.setXYZ(2, screenFaceX, AXIS_Y, -screenHalf);
+      fanAttr.setXYZ(3, screenFaceX, AXIS_Y, screenHalf);
+      fanAttr.needsUpdate = true;
+      fanGeom.computeBoundingSphere();
+      fanMat.color.setHex(beamHex);
+      fanMat.opacity = isWhite ? 0.26 : 0.42;
 
-      // Representative rainbow-dispersed rays for m = ±1, ±2, ...
-      for (let absM = 1; absM <= 4 && poolIdx < MAX_ORDER_RAYS; absM += 1) {
-        for (const sign of [-1, 1]) {
-          const m = sign * absM;
-          for (const lamNm of WHITE_RAY_WAVELENGTHS) {
-            if (poolIdx >= MAX_ORDER_RAYS) break;
-            const lamM = lamNm * 1e-9;
-            const sinTM = (m * lamM) / dMeters;
-            if (Math.abs(sinTM) >= 0.999) continue;
-            const yM = D * (sinTM / Math.sqrt(1 - sinTM * sinTM));
-            if (Math.abs(yM) > Y_MAX_METERS) continue;
-            const env = showEnvelope ? singleSlitEnvelope(sinTM, aMeters, lamM) : 1.0;
-            if (env < 0.05) continue;
+      // Compute exact high-resolution interference samples & principal maxima
+      const { samples, principalOrders } = buildSampleData(safeParams);
 
-            const lamRgb = wavelengthToRGB(lamNm);
-            rayEnd.set(screenFaceX, AXIS_Y, yMetersToZ(yM));
-            const ray = orderRays[poolIdx];
-            ray.setEndpoints(rayStart, rayEnd, Math.min(0.42, 0.14 + 0.24 * env), lamRgb.hex);
-            orderDots[poolIdx].visible = false;
-            poolIdx += 1;
+      // Update slit plate decal & viewing screen pattern
+      drawSlitPlateCanvas(slitCanvas, N, d, a, rgb);
+      slitTex.needsUpdate = true;
+
+      drawViewingScreenCanvas(screenCanvas, safeParams, rgb, principalOrders);
+      screenTex.needsUpdate = true;
+
+      // Update synchronized horizontal XZ intensity graph
+      const count = samples.length;
+      const fillPosAttr = fillGeom.attributes.position;
+      const fillColAttr = fillGeom.attributes.color;
+      const curvePosAttr = curveGeom.attributes.position;
+      const envPosAttr = envelopeGeom.attributes.position;
+
+      // Brightened color for crisp intensity curve line (luminous white in white mode)
+      if (isWhite) {
+        curveMat.color.setHex(WHITE_HEX);
+        fillMat.opacity = 0.48;
+      } else {
+        const brightR = Math.min(1, rgb.r * 0.72 + 0.28);
+        const brightG = Math.min(1, rgb.g * 0.72 + 0.28);
+        const brightB = Math.min(1, rgb.b * 0.72 + 0.28);
+        curveMat.color.setRGB(brightR, brightG, brightB);
+        fillMat.opacity = 0.44;
+      }
+
+      for (let i = 0; i < count; i += 1) {
+        const s = samples[i];
+        const z = yMetersToZ(s.y);
+        const xVal = s.I * GRAPH_DEPTH;
+        const envVal = s.env * GRAPH_DEPTH;
+
+        curvePosAttr.setXYZ(i, xVal, 0, z);
+        envPosAttr.setXYZ(i, envVal, 0, z);
+
+        const baseIdx = i * 2;
+        fillPosAttr.setXYZ(baseIdx, 0, 0, z);
+        fillPosAttr.setXYZ(baseIdx + 1, xVal, 0, z);
+
+        const sr = isWhite ? s.r : rgb.r;
+        const sg = isWhite ? s.g : rgb.g;
+        const sb = isWhite ? s.b : rgb.b;
+        const intensityLift = 0.2 + 0.8 * Math.pow(s.I, 0.55);
+        fillColAttr.setXYZ(baseIdx, sr * 0.12, sg * 0.12, sb * 0.12);
+        fillColAttr.setXYZ(baseIdx + 1, sr * intensityLift, sg * intensityLift, sb * intensityLift);
+      }
+
+      curvePosAttr.needsUpdate = true;
+      curveGeom.setDrawRange(0, count);
+      curveGeom.computeBoundingSphere();
+
+      fillPosAttr.needsUpdate = true;
+      fillColAttr.needsUpdate = true;
+      fillGeom.setDrawRange(0, Math.max(0, (count - 1) * 6));
+      fillGeom.computeBoundingSphere();
+
+      envPosAttr.needsUpdate = true;
+      envelopeGeom.setDrawRange(0, count);
+      envelopeLine.visible = showEnvelope;
+      if (showEnvelope) {
+        envelopeLine.computeLineDistances();
+      }
+      envelopeGeom.computeBoundingSphere();
+
+      // Update principal maximum order rays & graph peak highlight dots
+      const rayStart = new THREE.Vector3(SLIT_X + 0.08, AXIS_Y, 0);
+      const rayEnd = new THREE.Vector3();
+      let poolIdx = 0;
+
+      if (!isWhite) {
+        // Sort by |m| so central and low orders always get priority if MAX_ORDER_RAYS is reached
+        const sortedOrders = [...principalOrders].sort((p, q) => Math.abs(p.m) - Math.abs(q.m));
+        for (const ord of sortedOrders) {
+          if (poolIdx >= MAX_ORDER_RAYS) break;
+          const peakI = showEnvelope ? ord.env : 1.0;
+          if (peakI < 0.02) continue;
+
+          const zPos = yMetersToZ(ord.yM);
+          rayEnd.set(screenFaceX, AXIS_Y, zPos);
+
+          const ray = orderRays[poolIdx];
+          const rayOpacity = ord.m === 0 ? 0.58 : Math.min(0.45, 0.12 + 0.36 * peakI);
+          ray.setEndpoints(rayStart, rayEnd, rayOpacity, rgb.hex);
+
+          const dot = orderDots[poolIdx];
+          dot.visible = true;
+          dot.position.set(screenX + GRAPH_OFFSET_X + peakI * GRAPH_DEPTH, AXIS_Y + 0.055, zPos);
+          const dotScale = ord.m === 0 ? 1.15 : 0.72 + 0.35 * peakI;
+          dot.scale.setScalar(dotScale);
+
+          poolIdx += 1;
+        }
+      } else {
+        // White central ray (m = 0) + white peak dot on XZ graph
+        const centralRay = orderRays[poolIdx];
+        rayEnd.set(screenFaceX, AXIS_Y, 0);
+        centralRay.setEndpoints(rayStart, rayEnd, 0.72, WHITE_HEX);
+
+        const centralDot = orderDots[poolIdx];
+        centralDot.visible = true;
+        centralDot.position.set(screenX + GRAPH_OFFSET_X + GRAPH_DEPTH, AXIS_Y + 0.055, 0);
+        centralDot.scale.setScalar(1.18);
+        poolIdx += 1;
+
+        // Representative rainbow-dispersed rays for m = ±1, ±2, ...
+        for (let absM = 1; absM <= 4 && poolIdx < MAX_ORDER_RAYS; absM += 1) {
+          for (const sign of [-1, 1]) {
+            const m = sign * absM;
+            for (const lamNm of WHITE_RAY_WAVELENGTHS) {
+              if (poolIdx >= MAX_ORDER_RAYS) break;
+              const lamM = lamNm * 1e-9;
+              const sinTM = (m * lamM) / dMeters;
+              if (Math.abs(sinTM) >= 0.999) continue;
+              const yM = D * (sinTM / Math.sqrt(1 - sinTM * sinTM));
+              if (Math.abs(yM) > Y_MAX_METERS) continue;
+              const env = showEnvelope ? singleSlitEnvelope(sinTM, aMeters, lamM) : 1.0;
+              if (env < 0.05) continue;
+
+              const lamRgb = wavelengthToRGB(lamNm);
+              rayEnd.set(screenFaceX, AXIS_Y, yMetersToZ(yM));
+              const ray = orderRays[poolIdx];
+              ray.setEndpoints(rayStart, rayEnd, Math.min(0.42, 0.14 + 0.24 * env), lamRgb.hex);
+              orderDots[poolIdx].visible = false;
+              poolIdx += 1;
+            }
           }
         }
       }
-    }
 
-    for (let i = poolIdx; i < MAX_ORDER_RAYS; i += 1) {
-      orderRays[i].visible = false;
-      orderDots[i].visible = false;
-    }
+      for (let i = poolIdx; i < MAX_ORDER_RAYS; i += 1) {
+        orderRays[i].visible = false;
+        orderDots[i].visible = false;
+      }
 
-    // Update High School Lab Graph (ui.setGraph)
-    if (uiRef && typeof uiRef.setGraph === 'function') {
+      // Precompute Lab Graph curve series once per optical configuration
       const refLambdaM = (isWhite ? WHITE_REF_NM : wavelength) * 1e-9;
-      const series = [
+      const graphSeries = [
         {
           points: samples.map((s) => ({ x: s.y * 1000, y: s.I })),
           color: isWhite ? '#f8fafc' : rgb.hexString,
@@ -1313,7 +2020,7 @@ const experiment = {
             y: singleSlitEnvelope(sinT, aMeters, refLambdaM),
           });
         }
-        series.push({
+        graphSeries.push({
           points: envPoints,
           color: '#f59e0b',
           dash: [5, 4],
@@ -1321,6 +2028,86 @@ const experiment = {
         });
       }
 
+      cachedPatternData = { samples, principalOrders, graphSeries };
+      lastPatternKey = patternKey;
+
+      // Update HUD readouts
+      if (uiRef && typeof uiRef.setHUD === 'function') {
+        const refLambdaMeters = (isWhite ? WHITE_REF_NM : wavelength) * 1e-9;
+        const principalSpacingMm = ((refLambdaMeters * D) / dMeters) * 1000;
+        const halfWidthMm = ((refLambdaMeters * D) / (N * dMeters)) * 1000;
+        const subsidiary = Math.max(0, N - 2);
+
+        uiRef.setHUD({
+          formulaLatex:
+            'I(\\theta) = I_0 \\left(\\frac{\\sin(N\\beta)}{N\\sin\\beta}\\right)^2\\left(\\frac{\\sin\\alpha}{\\alpha}\\right)^2',
+          formulaText: isWhite
+            ? 'I(θ) = ⟨[sin(Nβ)/(N sin β)]² [sin(α)/α]²⟩_λ'
+            : 'I(θ) = I₀ [sin(Nβ)/(N sin β)]² [sin(α)/α]²',
+          metrics: isWhite
+            ? [
+                { label: 'Slits N', value: `${N}` },
+                { label: 'Subsidiary (N-2)', value: `${subsidiary}` },
+                { label: 'Δy (550nm)', value: `${principalSpacingMm.toFixed(2)} mm` },
+                { label: 'Half-W (550nm)', value: `${halfWidthMm.toFixed(3)} mm` },
+                { label: 'Source', value: '390–690 nm' },
+                { label: 'D', value: `${D.toFixed(2)} m` },
+              ]
+            : [
+                { label: 'Slits N', value: `${N}` },
+                { label: 'Subsidiary (N-2)', value: `${subsidiary}` },
+                { label: 'Principal Δy', value: `${principalSpacingMm.toFixed(2)} mm` },
+                { label: 'Half-Width', value: `${halfWidthMm.toFixed(3)} mm` },
+                { label: 'λ', value: `${Math.round(wavelength)} nm` },
+                { label: 'D', value: `${D.toFixed(2)} m` },
+              ],
+          badge: isWhite
+            ? { text: N >= 10 ? 'Sharp Spectra' : 'White Light', tone: N >= 10 ? 'good' : 'info' }
+            : N >= 10
+              ? { text: 'Sharp Maxima', tone: 'good' }
+              : { text: `N = ${N} Slits`, tone: 'info' },
+          note: isWhite
+            ? `White central maximum (m = 0) flanked by rainbow-dispersed principal maxima (m = ±1, ±2…) across 23 spectral samples${showEnvelope ? ' · amber envelope at 550 nm.' : '.'}`
+            : `Principal maxima sharpen as 1/N while ${subsidiary} weak subsidiary maxima lie between consecutive orders.`,
+        });
+      }
+    }
+
+    // ─── Fast Probe Pin P, XZ Curve Indicator & Phasor Polygon Inset ─
+    const probeData = computeProbePhasor(safeParams);
+    const probeZ = yMetersToZ(probeData.yPMeters);
+
+    if (probePinGroup) {
+      probePinGroup.position.set(screenFaceX, AXIS_Y, probeZ);
+    }
+
+    if (probeGraphDot && probeGraphHalo && probeGraphLineGeom) {
+      const probeGraphX = probeData.curveI * GRAPH_DEPTH;
+      probeGraphDot.position.set(probeGraphX, AXIS_Y + 0.068, probeZ);
+      probeGraphHalo.position.set(probeGraphX, AXIS_Y + 0.068, probeZ);
+
+      const linePos = probeGraphLineGeom.attributes.position;
+      linePos.setXYZ(0, 0, 0, probeZ);
+      linePos.setXYZ(1, probeGraphX, 0, probeZ);
+      linePos.needsUpdate = true;
+      probeGraphLineGeom.computeBoundingSphere();
+    }
+
+    // Update Live Phasor Vector Addition Polygon Inset (ui.setImagePreview)
+    if (uiRef && typeof uiRef.setImagePreview === 'function') {
+      const phiSign = probeData.deltaPhiPi < -0.004 ? '−' : '';
+      const degSign = probeData.deltaPhiDeg < -0.4 ? '−' : '';
+      uiRef.setImagePreview({
+        title: isWhite ? 'Phasor Sum (550nm)' : 'Phasor Polygon',
+        badge: `Δφ = ${phiSign}${Math.abs(probeData.deltaPhiPi).toFixed(2)}π`,
+        badgeTone: probeData.badgeTone,
+        caption: `Δφ = ${degSign}${Math.abs(probeData.deltaPhiDeg).toFixed(0)}° · |E_res|/(NE₀) = ${probeData.ampRatio.toFixed(2)} · I/I₀ = ${probeData.phasorI.toFixed(3)}`,
+        draw: (ctx, w, h) => drawPhasorPolygonCanvas(ctx, w, h, probeData, safeParams, rgb),
+      });
+    }
+
+    // Update High School Lab Graph (ui.setGraph) with live amber Probe P marker
+    if (uiRef && typeof uiRef.setGraph === 'function' && cachedPatternData) {
       const subsidiary = Math.max(0, N - 2);
       uiRef.setGraph({
         title: 'Intensity I / I₀ vs Position y',
@@ -1342,54 +2129,55 @@ const experiment = {
         formatY: (v) => v.toFixed(2),
         guides: [
           { y: 1.0, color: 'rgba(148, 163, 184, 0.35)', dash: [3, 3], width: 1, label: 'I₀' },
+          { x: probeY, color: 'rgba(251, 191, 36, 0.55)', dash: [3, 3], width: 1.1, label: 'P' },
         ],
-        series,
+        series: cachedPatternData.graphSeries,
+        currentPoint: {
+          x: probeY,
+          y: probeData.curveI,
+          color: '#fbbf24',
+        },
         badgeText: isWhite
           ? `White · N=${N}${showEnvelope ? ' · env 550nm' : ''}`
           : `N=${N} · ${subsidiary} sub. peak${subsidiary === 1 ? '' : 's'}`,
       });
     }
+  },
 
-    // Update HUD readouts
-    if (uiRef && typeof uiRef.setHUD === 'function') {
-      const refLambdaMeters = (isWhite ? WHITE_REF_NM : wavelength) * 1e-9;
-      const principalSpacingMm = ((refLambdaMeters * D) / dMeters) * 1000;
-      const halfWidthMm = ((refLambdaMeters * D) / (N * dMeters)) * 1000;
-      const subsidiary = Math.max(0, N - 2);
+  tick(elapsed) {
+    const pulse = 1 + 0.14 * Math.sin(elapsed * 4.5);
+    if (probeHaloMesh) probeHaloMesh.scale.setScalar(pulse);
+    if (probeGraphHalo) probeGraphHalo.scale.setScalar(pulse);
+  },
 
-      uiRef.setHUD({
-        formulaLatex:
-          'I(\\theta) = I_0 \\left(\\frac{\\sin(N\\beta)}{N\\sin\\beta}\\right)^2\\left(\\frac{\\sin\\alpha}{\\alpha}\\right)^2',
-        formulaText: isWhite
-          ? 'I(θ) = ⟨[sin(Nβ)/(N sin β)]² [sin(α)/α]²⟩_λ'
-          : 'I(θ) = I₀ [sin(Nβ)/(N sin β)]² [sin(α)/α]²',
-        metrics: isWhite
-          ? [
-              { label: 'Slits N', value: `${N}` },
-              { label: 'Subsidiary (N-2)', value: `${subsidiary}` },
-              { label: 'Δy (550nm)', value: `${principalSpacingMm.toFixed(2)} mm` },
-              { label: 'Half-W (550nm)', value: `${halfWidthMm.toFixed(3)} mm` },
-              { label: 'Source', value: '390–690 nm' },
-              { label: 'D', value: `${D.toFixed(2)} m` },
-            ]
-          : [
-              { label: 'Slits N', value: `${N}` },
-              { label: 'Subsidiary (N-2)', value: `${subsidiary}` },
-              { label: 'Principal Δy', value: `${principalSpacingMm.toFixed(2)} mm` },
-              { label: 'Half-Width', value: `${halfWidthMm.toFixed(3)} mm` },
-              { label: 'λ', value: `${Math.round(wavelength)} nm` },
-              { label: 'D', value: `${D.toFixed(2)} m` },
-            ],
-        badge: isWhite
-          ? { text: N >= 10 ? 'Sharp Spectra' : 'White Light', tone: N >= 10 ? 'good' : 'info' }
-          : N >= 10
-            ? { text: 'Sharp Maxima', tone: 'good' }
-            : { text: `N = ${N} Slits`, tone: 'info' },
-        note: isWhite
-          ? `White central maximum (m = 0) flanked by rainbow-dispersed principal maxima (m = ±1, ±2…) across 23 spectral samples${showEnvelope ? ' · amber envelope at 550 nm.' : '.'}`
-          : `Principal maxima sharpen as 1/N while ${subsidiary} weak subsidiary maxima lie between consecutive orders.`,
-      });
+  getDragHandles() {
+    if (!rootGroup || !probeDragMesh) return [];
+    return [
+      {
+        id: 'probeP',
+        object: probeDragMesh,
+        mesh: probeDragMesh,
+        axis: 'z',
+        plane: 'xz',
+        cursor: 'grab',
+        label: 'Drag Screen Probe P',
+      },
+    ];
+  },
+
+  onDrag(id, worldPos) {
+    if (!rootGroup || id !== 'probeP' || worldPos == null) return null;
+    const zVal = typeof worldPos === 'number' ? worldPos : worldPos.z;
+    if (!Number.isFinite(zVal)) return null;
+    const rawMm = zToYMeters(zVal) * 1000;
+    const nextProbeY = Math.max(
+      -PROBE_Y_MAX_MM,
+      Math.min(PROBE_Y_MAX_MM, Math.round(rawMm * 10) / 10)
+    );
+    if (uiRef && typeof uiRef.setParams === 'function') {
+      uiRef.setParams({ probeY: nextProbeY });
     }
+    return { probeY: nextProbeY };
   },
 
   dispose(scene) {
@@ -1435,6 +2223,17 @@ const experiment = {
     screenLabel = null;
     graphLabel = null;
     lastLabelN = null;
+
+    probePinGroup = null;
+    probeDragMesh = null;
+    probeHaloMesh = null;
+    probeLabel = null;
+    probeGraphDot = null;
+    probeGraphHalo = null;
+    probeGraphLineGeom = null;
+    probeGraphLine = null;
+    lastPatternKey = null;
+    cachedPatternData = null;
   },
 };
 
